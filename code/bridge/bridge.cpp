@@ -172,10 +172,11 @@ extern "C" int GX_CALL GtavxrQueryEyeSize1(const wchar_t*loader,const GxEyeSizeR
         OpenXrApi api;
         if(!api.Load(loader)){api.Unload();out->status=GX_EYE_LOADER;return GX_EYE_LOADER;}
         XrInstance instance=XR_NULL_HANDLE;XrSystemId system=XR_NULL_SYSTEM_ID;
-        const uint32_t status=native_xr::query_eye_size(api,*r,*out,retain?&instance:nullptr,retain?&system:nullptr);
+        native_xr::HandExtensions hands;
+        const uint32_t status=native_xr::query_eye_size(api,*r,*out,retain?&instance:nullptr,retain?&system:nullptr,retain?&hands:nullptr);
         if(instance){
             preopened.loader.swap(path);preopened.api=api;
-            preopened.instance=instance;preopened.system=system;
+            preopened.instance=instance;preopened.system=system;preopened.handExtensions=hands;
         }else api.Unload();
         return int(status);
     }catch(...){out->status=GX_EYE_EXCEPTION;return GX_EYE_EXCEPTION;}

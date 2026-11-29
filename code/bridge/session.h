@@ -23,6 +23,7 @@
 #include "xr_preopened.h"
 #include "bridge.h"
 #include "actions.h"
+#include "hand_tracking.h"
 #include "hands.h"
 #include "menu_bitmap.h"
 #include "menu_style_bitmap.h"
@@ -107,6 +108,7 @@ struct Session {
     GxRumble nativeRumble{};uint64_t rumbleTick=0;
     gx_haptic::ImmediateOwnerGate spatialOwnerGate; // bridge-private, never crosses ABI
     XrSpace head_space{};bool panel=false;uint64_t menu_frames=0;
+    HandTracking handTracking;
     XrSpace stage_space{};PFN_xrLocateSpace locate_floor{}; // build165 item 18: optional runtime floor (STAGE)
     gx_pause_anchor::Anchor pauseAnchor;
     XrTime pauseSpaceChange=0;
@@ -184,18 +186,28 @@ struct Session {
         device=d;d->GetImmediateContext(&context);width=w;height=h;
         demand(!(d->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED),"XR_SINGLETHREADED_DEVICE_UNSUPPORTED");
         health("initialize_before");
+        handTracking.configure(log);
+        HandExtensions handExtensions;
+        const HandExtensions preopenedHands=ready?ready->handExtensions:HandExtensions();
         if(ready&&ready->take(loader,api,instance,system)){
+            handExtensions=preopenedHands;
             log("XR_INSTANCE api=1.0 result=0 reused=1");
         }else{
             const auto started=GetTickCount64();
             demand(loader&&*loader&&api.Load(loader),"XR_LOADER");
-            const char* extension=XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
+            std::vector<const char*> extensions{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+            handExtensions=choose_hand_extensions(api.EnumerateInstanceExtensionProperties,handTracking.wanted(),extensions);
             XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
             strcpy_s(ci.applicationInfo.applicationName,"GTAVXR Native");
             strcpy_s(ci.applicationInfo.engineName,"GTAVXR");
             ci.applicationInfo.apiVersion=steamvr_bootstrap_requested()?XR_API_VERSION_1_0:XR_CURRENT_API_VERSION;
-            ci.enabledExtensionCount=1;ci.enabledExtensionNames=&extension;
-            const XrResult created=api.CreateCompatibleInstance(ci,instance);
+            ci.enabledExtensionCount=uint32_t(extensions.size());ci.enabledExtensionNames=extensions.data();
+            XrResult created=api.CreateCompatibleInstance(ci,instance);
+            if(XR_FAILED(created)&&handExtensions.tracking){
+                log("HAND_TRACKING_UNAVAILABLE reason=instance result="+std::to_string(static_cast<int>(created)));
+                handExtensions=HandExtensions();instance=XR_NULL_HANDLE;
+                ci.enabledExtensionCount=1;created=api.CreateCompatibleInstance(ci,instance);
+            }
             log("XR_INSTANCE api="+std::to_string(XR_VERSION_MAJOR(ci.applicationInfo.apiVersion))+
                 "."+std::to_string(XR_VERSION_MINOR(ci.applicationInfo.apiVersion))+
                 " result="+std::to_string(static_cast<int>(created))+
@@ -224,6 +236,7 @@ struct Session {
         XrGraphicsBindingD3D11KHR graphics{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};graphics.device=d;
         XrSessionCreateInfo sc{XR_TYPE_SESSION_CREATE_INFO};sc.systemId=system;sc.next=&graphics;check(api.CreateSession(instance,&sc,&session),"CreateSession");
         actions.initialize(api.GetInstanceProcAddr,instance,session);
+        handTracking.initialize(api.GetInstanceProcAddr,instance,system,session,handExtensions,api.GetSystemProperties);
         for(unsigned i=0;i<gx_profiles::kProfileCount;++i){
             if(actions.unsupportedProfiles&(1u<<i))
                 log(std::string("XR_BINDING_UNSUPPORTED profile=")+gx_profiles::kProfiles[i].path);
@@ -274,6 +287,7 @@ struct Session {
                 if(change.session==session&&change.referenceSpaceType==XR_REFERENCE_SPACE_TYPE_LOCAL)pauseSpaceChange=change.changeTime;
                 continue;
             }
+            if(event.type==XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED){handTracking.profiles_changed();continue;}
             if(event.type!=XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)continue;
             auto&s=*reinterpret_cast<XrEventDataSessionStateChanged*>(&event);demand(s.session==session,"XR_EVENT_SESSION");state=s.state;
             log("STATE value="+std::to_string(state));
@@ -370,7 +384,8 @@ struct Session {
         // Only the original motor envelope is retained/renewed here. No old spatial packet.
         if(!actions.native_rumble(spatialOwnerGate.issuedHeavy,spatialOwnerGate.issuedLight))
             if(!compact_logging&&(frame<=5||frame%120==0))log("NATIVE_HAPTIC_UNAVAILABLE frame="+std::to_string(frame));
-        if(!running||terminal||!anchored||state!=XR_SESSION_STATE_FOCUSED||!timing.predictedDisplayTime||GetTickCount64()-last_pose_tick>250){spatialOwnerGate.owners(out);return out;}
+        if(!running||terminal||!anchored||state!=XR_SESSION_STATE_FOCUSED||!timing.predictedDisplayTime||GetTickCount64()-last_pose_tick>250){
+            handTracking.apply_input(out,space,0,false,panelPlacements.vehicleValid!=0);spatialOwnerGate.owners(out);return out;}
         XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};li.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         li.displayTime=timing.predictedDisplayTime+timing.predictedDisplayPeriod;li.space=space;
         std::array<XrView,2> v{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
@@ -390,6 +405,7 @@ struct Session {
             }
             pose_receipt(rejected,renormalized);
         }
+        handTracking.apply_input(out,space,li.displayTime,true,panelPlacements.vehicleValid!=0);
         spatialOwnerGate.owners(out);
         return out;
     }
@@ -417,6 +433,7 @@ struct Session {
         out={};out.size=sizeof(out);out.version=1;out.frame=frame;out.generation=generation;out.display_time=f.display_time;
         if(!visible||!anchored||state!=XR_SESSION_STATE_FOCUSED)return;
         out.valid_mask=actions.locate(space,f.display_time,out.local);
+        handTracking.apply_poses(out,space,f.display_time,false);
         wristHandFrame=frame;wristHandValid=(out.valid_mask&1)!=0;wristGrip=out.local[0];
         hudHandFrame=frame;hudHandMask=out.valid_mask;hudGrip[0]=out.local[0];hudGrip[1]=out.local[1];
         hand_world(f,camera,out);
@@ -426,7 +443,8 @@ struct Session {
             f.display_time==timing.predictedDisplayTime&&camera&&out.size==sizeof(out)&&out.version==1,"AIM_FRAME_ABI");
         out={};out.size=sizeof(out);out.version=1;out.frame=frame;out.generation=generation;out.display_time=f.display_time;
         if(!visible||!anchored||state!=XR_SESSION_STATE_FOCUSED)return;
-        out.valid_mask=actions.locate(space,f.display_time,out.local,true);hand_world(f,camera,out);
+        out.valid_mask=actions.locate(space,f.display_time,out.local,true);
+        handTracking.apply_poses(out,space,f.display_time,true);hand_world(f,camera,out);
     }
     gx_scope_source::Cache scopeSources;
     bool scopeSourceCaptureEnabled=false; // no extra allocations/copies by default
@@ -477,6 +495,7 @@ struct Session {
         for(auto&e:eyes){e.images.clear();if(e.swap){check(api.DestroySwapchain(e.swap),"DestroySwapchain");e.swap={};}}
         if(stage_space){api.DestroySpace(stage_space);stage_space={};locate_floor=nullptr;} // build165 item 18: never a fault
         if(head_space){check(api.DestroySpace(head_space),"DestroyHeadSpace");head_space={};}
+        handTracking.close();
         actions.close_spaces(); // action spaces are session children, destroy BEFORE session.
         if(space){check(api.DestroySpace(space),"DestroySpace");space={};}if(session){check(api.DestroySession(session),"DestroySession");session={};}
         actions.close();

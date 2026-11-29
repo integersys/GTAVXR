@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "hand_extensions.h"
 
 namespace native_xr {
 inline bool steamvr_bootstrap_requested(){
@@ -19,11 +20,12 @@ struct PreopenedXr {
     XrInstance instance=XR_NULL_HANDLE;
     XrSystemId system=XR_NULL_SYSTEM_ID;
     std::wstring loader;
+    HandExtensions handExtensions;
 
     bool take(const wchar_t* path,OpenXrApi& destination,XrInstance& xr,XrSystemId& id){
         if(!instance||!system||!path||loader!=path||destination.module||xr||id)return false;
         destination=api;xr=instance;id=system;
-        api={};instance=XR_NULL_HANDLE;system=XR_NULL_SYSTEM_ID;loader.clear();
+        api={};instance=XR_NULL_HANDLE;system=XR_NULL_SYSTEM_ID;loader.clear();handExtensions=HandExtensions();
         return true;
     }
 };
