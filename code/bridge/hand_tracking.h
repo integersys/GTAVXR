@@ -212,21 +212,28 @@ public:
         report_sources();
     }
 
+    unsigned override_mask()const{return overrideMask;}
+
+    bool hand_pose(unsigned hand,XrSpace base,XrTime time,bool aim,GxPose& pose){
+        pose=GxPose{};
+        if(hand>=2||!(overrideMask&(1u<<hand)))return false;
+        gx_hands::PoseFilter& filter=aim?aimFilters[hand]:gripFilters[hand];
+        gx_hands::HandSample sample;
+        if(!locate(hand,base,time,sample)||!gx_hands::usable(sample)){filter.reset();return false;}
+        const gx_hands::PoseOptions options=pose_options();
+        GxPose raw=aim?gx_hands::aim_pose(sample,hand,options):gx_hands::grip_pose(sample,hand,options);
+        raw=filter.apply(raw,double(time)*1e-9,gx_hands::tuning_for(settings.smoothing));
+        if(gx_pose::validate(raw)==gx_pose::Rejected){filter.reset();return false;}
+        pose=raw;
+        return true;
+    }
+
     void apply_poses(GxHandTargets& out,XrSpace base,XrTime time,bool aim){
         if(!overrideMask)return;
-        const gx_hands::PoseOptions options=pose_options();
-        const gx_hands::FilterTuning tuning=gx_hands::tuning_for(settings.smoothing);
-        const double seconds=double(time)*1e-9;
         for(unsigned h=0;h<2;++h){
             if(!(overrideMask&(1u<<h)))continue;
-            gx_hands::PoseFilter& filter=aim?aimFilters[h]:gripFilters[h];
-            out.valid_mask&=~(1u<<h);out.local[h]=GxPose{};
-            gx_hands::HandSample sample;
-            if(!locate(h,base,time,sample)||!gx_hands::usable(sample)){filter.reset();continue;}
-            GxPose pose=aim?gx_hands::aim_pose(sample,h,options):gx_hands::grip_pose(sample,h,options);
-            pose=filter.apply(pose,seconds,tuning);
-            if(gx_pose::validate(pose)==gx_pose::Rejected){filter.reset();continue;}
-            out.local[h]=pose;out.valid_mask|=1u<<h;
+            out.valid_mask&=~(1u<<h);
+            if(hand_pose(h,base,time,aim,out.local[h]))out.valid_mask|=1u<<h;
         }
     }
 
