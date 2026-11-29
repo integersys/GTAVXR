@@ -642,6 +642,34 @@ void test_filter_smooths_jitter_and_follows_motion(){
     CHECK(filter.apply(raw,t+kStep,off).x==.3);
 }
 
+void test_fast_repeated_pinch_is_ignored_during_cooldown(){
+    Simulation sim;
+    sim.hold(rest(0),rest(1),.1);
+    sim.hold(rest(0),rest(1,pinch(INDEX)),.1);
+    CHECK(sim.right().trigger>0);
+    sim.hold(rest(0),rest(1),.045);
+    CHECK(sim.right().trigger==0);
+    sim.hold(rest(0),rest(1,pinch(INDEX)),.05);
+    CHECK(sim.right().trigger==0);
+    sim.hold(rest(0),rest(1,pinch(INDEX)),.1);
+    CHECK(sim.right().trigger>0);
+    Settings parsed;
+    parse_settings("pinch_cooldown_ms=0\n",parsed);
+    CHECK(parsed.pinchCooldownSeconds==0);
+}
+
+void test_double_tap_within_double_click_window_still_works(){
+    Simulation sim;
+    sim.hold(rest(0),rest(1),.1);
+    int pulses=0;bool previous=false;
+    for(int tap=0;tap<2;++tap){
+        for(int i=0;i<8;++i){sim.step(rest(0,pinch(MIDDLE)),rest(1));if(sim.left().click&&!previous)++pulses;previous=sim.left().click;}
+        for(int i=0;i<10;++i){sim.step(rest(0),rest(1));if(sim.left().click&&!previous)++pulses;previous=sim.left().click;}
+    }
+    for(int i=0;i<20;++i){sim.step(rest(0),rest(1));if(sim.left().click&&!previous)++pulses;previous=sim.left().click;}
+    CHECK(pulses==2);
+}
+
 void test_pinch_to_fist_cancels_without_click(){
     Simulation sim;
     sim.hold(rest(0),rest(1),.1);
@@ -697,6 +725,8 @@ int main(){
         {"merge_clears_hands_that_are_lost",test_merge_clears_hands_that_are_lost},
         {"filter_smooths_jitter_and_follows_motion",test_filter_smooths_jitter_and_follows_motion},
         {"pinch_to_fist_cancels_without_click",test_pinch_to_fist_cancels_without_click},
+        {"fast_repeated_pinch_is_ignored_during_cooldown",test_fast_repeated_pinch_is_ignored_during_cooldown},
+        {"double_tap_within_double_click_window_still_works",test_double_tap_within_double_click_window_still_works},
     };
     for(const auto& t:tests){
         const int before=failures;

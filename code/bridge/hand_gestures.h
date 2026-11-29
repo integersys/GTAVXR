@@ -141,6 +141,7 @@ class HandGestures {
     bool releasePending=false;
     double releasePendingSince=0;
     bool blockedUntilOpen=false;
+    double cooldownUntil=-1;
     bool menuCandidate=false;
     double menuSince=0;
     bool pinchSuppressed=false;
@@ -195,6 +196,7 @@ class HandGestures {
         }
         pinchFinger=NO_FINGER;candidateFinger=NO_FINGER;releasePending=false;
         menuCandidate=false;pinchSuppressed=false;pinchStrength=0;
+        cooldownUntil=c.seconds+s.pinchCooldownSeconds;
     }
 
     void update_grip(const HandFeatures& in,const Context& c,const Settings& s){
@@ -231,6 +233,7 @@ class HandGestures {
             else return;
         }
         if(pinchFinger==NO_FINGER){
+            if(c.seconds<cooldownUntil){candidateFinger=NO_FINGER;return;}
             const int best=best_candidate(in,s);
             if(best==NO_FINGER){candidateFinger=NO_FINGER;return;}
             if(best!=candidateFinger){candidateFinger=best;candidateSince=c.seconds;}
@@ -288,7 +291,7 @@ class HandGestures {
         menuCandidate=false;pinchSuppressed=false;pinchStrength=0;
         triggerPull.reset();wheelPull.reset();wheelActive=false;
         stick.stop();wheelStick.stop();
-        clickPulseUntil=-1;
+        clickPulseUntil=-1;cooldownUntil=-1;
         blockedUntilOpen=blockPinch;
     }
 

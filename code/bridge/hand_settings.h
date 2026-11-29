@@ -18,6 +18,7 @@ struct Settings {
     double pinchReleaseMeters=.032;
     double pinchFullMeters=.008;
     double pinchSeparationMeters=.006;
+    double pinchCooldownSeconds=.08;
     double gripActivate=.60;
     double gripRelease=.40;
     double indexPullFire=.70;
@@ -98,6 +99,7 @@ inline bool apply_setting(Settings& s,const std::string& key,const std::string& 
     if(key=="pinch_release_mm")return assign_bounded(value,.001,8,90,s.pinchReleaseMeters);
     if(key=="pinch_full_mm")return assign_bounded(value,.001,0,30,s.pinchFullMeters);
     if(key=="pinch_separation_mm")return assign_bounded(value,.001,0,30,s.pinchSeparationMeters);
+    if(key=="pinch_cooldown_ms")return assign_bounded(value,.001,0,500,s.pinchCooldownSeconds);
     if(key=="grip_activate_percent")return assign_bounded(value,.01,10,100,s.gripActivate);
     if(key=="grip_release_percent")return assign_bounded(value,.01,0,95,s.gripRelease);
     if(key=="index_pull_fire_percent")return assign_bounded(value,.01,10,100,s.indexPullFire);
