@@ -5,6 +5,8 @@
 #include "../hand_input.h"
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <functional>
 #include <limits>
 #include <string>
@@ -120,6 +122,34 @@ void test_settings_reject_out_of_range_and_inverted_thresholds(){
     parse_settings("enabled=1\r\nstick_deadzone_mm=20\r\n",crlf);
     CHECK(crlf.enabled);
     CHECK(near(crlf.stickDeadzoneMeters,.020,1e-9));
+}
+
+void test_settings_template_matches_defaults(){
+    std::ifstream file(GTAVXR_HAND_SETTINGS_TEMPLATE);
+    CHECK(file.good());
+    std::stringstream text;text<<file.rdbuf();
+    Settings parsed;
+    const ParseReport report=parse_settings(text.str(),parsed);
+    CHECK(report.rejected==0);
+    CHECK(report.accepted==29);
+    Settings expected;expected.enabled=true;
+    CHECK(parsed.enabled);
+    const double pairs[][2]={
+        {parsed.smoothing,expected.smoothing},{parsed.pinchActivateMeters,expected.pinchActivateMeters},
+        {parsed.pinchReleaseMeters,expected.pinchReleaseMeters},{parsed.pinchFullMeters,expected.pinchFullMeters},
+        {parsed.pinchSeparationMeters,expected.pinchSeparationMeters},{parsed.pinchCooldownSeconds,expected.pinchCooldownSeconds},
+        {parsed.gripActivate,expected.gripActivate},{parsed.gripRelease,expected.gripRelease},
+        {parsed.indexPullFire,expected.indexPullFire},{parsed.indexPullArm,expected.indexPullArm},
+        {parsed.stickDeadzoneMeters,expected.stickDeadzoneMeters},{parsed.stickRangeMeters,expected.stickRangeMeters},
+        {parsed.sprintDistanceMeters,expected.sprintDistanceMeters},{parsed.clickTapSeconds,expected.clickTapSeconds},
+        {parsed.clickHoldSeconds,expected.clickHoldSeconds},{parsed.clickPulseSeconds,expected.clickPulseSeconds},
+        {parsed.dualClickWindowSeconds,expected.dualClickWindowSeconds},{parsed.menuHoldSeconds,expected.menuHoldSeconds},
+        {parsed.palmFacing,expected.palmFacing},{parsed.trackingGraceSeconds,expected.trackingGraceSeconds},
+        {parsed.releaseSeconds,expected.releaseSeconds},{parsed.debounceSeconds,expected.debounceSeconds},
+        {parsed.posePitchDegrees,expected.posePitchDegrees},{parsed.poseForwardMeters,expected.poseForwardMeters}};
+    for(const auto& p:pairs)CHECK(near(p[0],p[1],1e-9));
+    CHECK(parsed.indexPullTrigger==expected.indexPullTrigger&&parsed.shoulderWheel==expected.shoulderWheel);
+    CHECK(parsed.leftStickVertical==expected.leftStickVertical&&parsed.rightStickVertical==expected.rightStickVertical);
 }
 
 void test_curl_and_pinch_metrics(){
@@ -689,6 +719,7 @@ int main(){
     const std::vector<std::pair<const char*,std::function<void()>>> tests={
         {"settings_defaults_and_parsing",test_settings_defaults_and_parsing},
         {"settings_reject_out_of_range_and_inverted_thresholds",test_settings_reject_out_of_range_and_inverted_thresholds},
+        {"settings_template_matches_defaults",test_settings_template_matches_defaults},
         {"curl_and_pinch_metrics",test_curl_and_pinch_metrics},
         {"unusable_samples_are_rejected",test_unusable_samples_are_rejected},
         {"grip_pose_follows_openxr_axes",test_grip_pose_follows_openxr_axes},

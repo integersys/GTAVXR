@@ -5,6 +5,7 @@ enable_testing()
 
 add_executable(gtavxr_hand_tracking_tests hand_tracking_tests.cpp)
 target_compile_features(gtavxr_hand_tracking_tests PRIVATE cxx_std_20)
+target_compile_definitions(gtavxr_hand_tracking_tests PRIVATE GTAVXR_HAND_SETTINGS_TEMPLATE="${CMAKE_CURRENT_SOURCE_DIR}/../hand-tracking.ini")
 if(MSVC)
     target_compile_options(gtavxr_hand_tracking_tests PRIVATE /utf-8 /W4 /EHsc)
 else()
