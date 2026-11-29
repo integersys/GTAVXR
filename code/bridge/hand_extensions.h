@@ -15,12 +15,8 @@ struct HandExtensions {
 
 inline std::wstring hand_settings_path(){
     wchar_t settings[MAX_PATH]={};
-    const DWORD n=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",settings,MAX_PATH);
-    if(n&&n<MAX_PATH){
-        const std::wstring path(settings);
-        const size_t slash=path.find_last_of(L"/\\");
-        if(slash!=std::wstring::npos)return path.substr(0,slash+1)+L"hand-tracking.ini";
-    }
+    const DWORD n=GetEnvironmentVariableW(L"GTAVXR_HAND_TRACKING_SETTINGS",settings,MAX_PATH);
+    if(n&&n<MAX_PATH)return std::wstring(settings);
     HMODULE self=nullptr;wchar_t module[MAX_PATH]={};
     if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&hand_settings_path),&self)&&

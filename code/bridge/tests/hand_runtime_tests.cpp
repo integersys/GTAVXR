@@ -200,6 +200,18 @@ void test_extension_selection(){
     CHECK(!chosen.tracking&&names.size()==1);
 }
 
+void test_settings_path_defaults_to_bridge_folder(){
+    const std::wstring configured=native_xr::hand_settings_path();
+    CHECK(configured==settingsDirectory+L"hand-tracking.ini");
+    SetEnvironmentVariableW(L"GTAVXR_HAND_TRACKING_SETTINGS",nullptr);
+    wchar_t module[MAX_PATH]={};
+    GetModuleFileNameW(nullptr,module,MAX_PATH);
+    std::wstring expected(module);
+    expected=expected.substr(0,expected.find_last_of(L"/\\")+1)+L"hand-tracking.ini";
+    CHECK(native_xr::hand_settings_path()==expected);
+    SetEnvironmentVariableW(L"GTAVXR_HAND_TRACKING_SETTINGS",configured.c_str());
+}
+
 void test_settings_file_controls_request(){
     remove_settings();
     CHECK(!native_xr::hand_tracking_requested());
@@ -401,9 +413,10 @@ int main(){
     GetTempPathW(MAX_PATH,temp);
     settingsDirectory=std::wstring(temp)+L"gtavxr-hand-tests\\";
     CreateDirectoryW(settingsDirectory.c_str(),nullptr);
-    SetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",(settingsDirectory+L"vr-settings.ini").c_str());
+    SetEnvironmentVariableW(L"GTAVXR_HAND_TRACKING_SETTINGS",(settingsDirectory+L"hand-tracking.ini").c_str());
     const std::vector<std::pair<const char*,std::function<void()>>> tests={
         {"extension_selection",test_extension_selection},
+        {"settings_path_defaults_to_bridge_folder",test_settings_path_defaults_to_bridge_folder},
         {"settings_file_controls_request",test_settings_file_controls_request},
         {"disabled_mode_leaves_input_untouched",test_disabled_mode_leaves_input_untouched},
         {"trackers_request_optical_data",test_trackers_request_optical_data},
