@@ -387,7 +387,10 @@ void test_both_middle_pinches_reach_bridge_as_both_clicks(){
     rt.handActive[0]=rt.handActive[1]=true;
     game.read_for(60);
     rt.shape[0]=pinch(gx_hands::MIDDLE);rt.shape[1]=pinch(gx_hands::MIDDLE);
-    const GxInput in=game.read_for(120);
+    GxInput in=game.read_for(120);
+    CHECK(in.reserved&GX_INPUT_BOTH_CLICKS);
+    CHECK(!(in.buttons&(GX_LCLICK|GX_RCLICK)));
+    in=game.read_for(400);
     CHECK((in.buttons&GX_LCLICK)&&(in.buttons&GX_RCLICK));
     CHECK(in.reserved&GX_INPUT_BOTH_CLICKS);
 }

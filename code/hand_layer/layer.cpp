@@ -310,8 +310,6 @@ XrResult XRAPI_CALL layer_get_boolean(XrSession session,const XrActionStateGetIn
         state->currentState=state->isActive&&value;
         state->changedSinceLastSync=value!=gx_layer::boolean_value(s->previous,action->role,hand);
         state->lastChangeTime=s->syncTime;
-    }else if(action&&hand==1&&action->role==gx_layer::ROLE_PRIMARY&&state->isActive&&(s->overrideMask&1u)&&(s->merged.buttons&GX_A)){
-        state->currentState=XR_TRUE;
     }
     return result;
 }

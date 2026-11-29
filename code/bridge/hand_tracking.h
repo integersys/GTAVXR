@@ -45,8 +45,9 @@ class HandTracking {
     void load_settings(){
         gx_hands::ParseReport report;
         const bool wasEnabled=settings.enabled;
-        settingsPresent=read_hand_settings(settingsPath,settings,report);
-        if(!settingsPresent)settings=gx_hands::Settings();
+        gx_hands::Settings loaded;
+        settingsPresent=read_hand_settings(settingsPath,loaded,report);
+        settings=settingsPresent?loaded:gx_hands::Settings();
         log("HAND_SETTINGS present="+std::to_string(settingsPresent?1:0)+" enabled="+std::to_string(settings.enabled?1:0)+
             " accepted="+std::to_string(report.accepted)+" rejected="+std::to_string(report.rejected));
         if(wasEnabled&&!settings.enabled)engine.request_release(now_seconds());
@@ -62,6 +63,10 @@ class HandTracking {
         FILETIME stamp{};
         const bool present=hand_settings_stamp(settingsPath,stamp);
         if(present==settingsPresent&&(!present||CompareFileTime(&stamp,&settingsStamp)==0))return;
+        if(present){
+            gx_hands::Settings probe;gx_hands::ParseReport report;
+            if(!read_hand_settings(settingsPath,probe,report))return;
+        }
         settingsStamp=stamp;
         load_settings();
     }
@@ -105,6 +110,24 @@ class HandTracking {
             out.tracked=(in.locationFlags&XR_SPACE_LOCATION_POSITION_TRACKED_BIT)!=0;
         }
         return true;
+    }
+
+    void destroy_trackers(){
+        for(auto& t:trackers)if(t){if(destroyTracker)destroyTracker(t);t=XR_NULL_HANDLE;}
+    }
+
+    XrResult create_trackers(bool optical){
+        XrHandTrackingDataSourceEXT unobstructed=XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
+        XrHandTrackingDataSourceInfoEXT source{XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT};
+        source.requestedDataSourceCount=1;source.requestedDataSources=&unobstructed;
+        for(unsigned h=0;h<2;++h){
+            XrHandTrackerCreateInfoEXT create{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+            create.hand=h?XR_HAND_RIGHT_EXT:XR_HAND_LEFT_EXT;create.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
+            if(optical)create.next=&source;
+            const XrResult result=createTracker(session,&create,&trackers[h]);
+            if(XR_FAILED(result)){destroy_trackers();return result;}
+        }
+        return XR_SUCCESS;
     }
 
     bool claims(unsigned hand,bool featuresValid,uint32_t controllerMask)const{
@@ -159,18 +182,15 @@ public:
         if(!loaded){log("HAND_TRACKING_UNAVAILABLE reason=entry_points");return;}
         if(XR_FAILED(get(instance,"xrGetCurrentInteractionProfile",reinterpret_cast<PFN_xrVoidFunction*>(&currentProfile))))currentProfile=nullptr;
         session=s;
-        for(unsigned h=0;h<2;++h){
-            XrHandTrackerCreateInfoEXT create{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
-            create.hand=h?XR_HAND_RIGHT_EXT:XR_HAND_LEFT_EXT;create.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
-            XrHandTrackingDataSourceEXT unobstructed=XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
-            XrHandTrackingDataSourceInfoEXT source{XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT};
-            source.requestedDataSourceCount=1;source.requestedDataSources=&unobstructed;
-            if(extensions.dataSource)create.next=&source;
-            const XrResult result=createTracker(session,&create,&trackers[h]);
-            if(XR_FAILED(result)){
-                log("HAND_TRACKING_UNAVAILABLE reason=tracker hand="+std::to_string(h)+" result="+std::to_string(int(result)));
-                close();return;
-            }
+        XrResult result=create_trackers(extensions.dataSource);
+        if(XR_FAILED(result)&&extensions.dataSource){
+            log("HAND_TRACKING_DATA_SOURCE_REJECTED result="+std::to_string(int(result)));
+            extensions.dataSource=false;
+            result=create_trackers(false);
+        }
+        if(XR_FAILED(result)){
+            log("HAND_TRACKING_UNAVAILABLE reason=tracker result="+std::to_string(int(result)));
+            close();return;
         }
         if(XR_FAILED(stringToPath(instance,"/user/hand/left",&handPaths[0]))||
            XR_FAILED(stringToPath(instance,"/user/hand/right",&handPaths[1]))||
@@ -181,7 +201,7 @@ public:
 
     void profiles_changed(){profilesStale=true;}
 
-    void apply_input(GxInput& out,XrSpace base,XrTime time,bool live,bool inVehicle){
+    void apply_input(GxInput& out,XrSpace base,XrTime time,bool live,bool inVehicle,bool inMenu=false){
         refresh_settings();
         if(!ready||(!settings.enabled&&!overrideMask))return;
         refresh_profiles();
@@ -198,6 +218,7 @@ public:
         context.seconds=now_seconds();
         context.head=gx_hands::head_reference(out.head,live&&out.head_valid);
         context.inVehicle=inVehicle;
+        context.inMenu=inMenu;
         engine.update(features,context,settings,allowed);
         gx_hands::ControllerState states[2];
         unsigned mask=0;
@@ -238,7 +259,7 @@ public:
     }
 
     void close(){
-        for(auto& t:trackers)if(t){if(destroyTracker)destroyTracker(t);t=XR_NULL_HANDLE;}
+        destroy_trackers();
         ready=false;session=XR_NULL_HANDLE;overrideMask=0;reportedMask=0;
         for(auto& f:gripFilters)f.reset();
         for(auto& f:aimFilters)f.reset();

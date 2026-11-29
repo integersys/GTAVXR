@@ -30,6 +30,7 @@ struct Settings {
     double clickHoldSeconds=.60;
     double clickPulseSeconds=.08;
     double dualClickWindowSeconds=.25;
+    double dualClickHoldSeconds=.35;
     double menuHoldSeconds=.25;
     double palmFacing=.55;
     double trackingGraceSeconds=.10;
@@ -111,6 +112,7 @@ inline bool apply_setting(Settings& s,const std::string& key,const std::string& 
     if(key=="click_hold_ms")return assign_bounded(value,.001,200,3000,s.clickHoldSeconds);
     if(key=="click_pulse_ms")return assign_bounded(value,.001,20,500,s.clickPulseSeconds);
     if(key=="dual_click_window_ms")return assign_bounded(value,.001,50,1000,s.dualClickWindowSeconds);
+    if(key=="dual_click_hold_ms")return assign_bounded(value,.001,0,2000,s.dualClickHoldSeconds);
     if(key=="menu_hold_ms")return assign_bounded(value,.001,0,2000,s.menuHoldSeconds);
     if(key=="palm_facing_percent")return assign_bounded(value,.01,10,100,s.palmFacing);
     if(key=="tracking_grace_ms")return assign_bounded(value,.001,0,500,s.trackingGraceSeconds);

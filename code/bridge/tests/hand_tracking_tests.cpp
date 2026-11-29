@@ -59,6 +59,7 @@ struct Simulation {
     Settings settings;
     double seconds=10;
     bool inVehicle=false;
+    bool inMenu=false;
     bool allowed[2]={true,true};
 
     Simulation(){settings.enabled=true;}
@@ -75,7 +76,7 @@ struct Simulation {
             if(!poses[h]->tracked)continue;
             features[h]=extract_features(make_hand(h,poses[h]->position,poses[h]->rotation,poses[h]->shape));
         }
-        Context c;c.seconds=seconds;c.head=head();c.inVehicle=inVehicle;
+        Context c;c.seconds=seconds;c.head=head();c.inVehicle=inVehicle;c.inMenu=inMenu;
         engine.update(features,c,settings,allowed);
         seconds+=kStep;
     }
@@ -131,7 +132,7 @@ void test_settings_template_matches_defaults(){
     Settings parsed;
     const ParseReport report=parse_settings(text.str(),parsed);
     CHECK(report.rejected==0);
-    CHECK(report.accepted==29);
+    CHECK(report.accepted==30);
     Settings expected;expected.enabled=true;
     CHECK(parsed.enabled);
     const double pairs[][2]={
@@ -143,7 +144,7 @@ void test_settings_template_matches_defaults(){
         {parsed.stickDeadzoneMeters,expected.stickDeadzoneMeters},{parsed.stickRangeMeters,expected.stickRangeMeters},
         {parsed.sprintDistanceMeters,expected.sprintDistanceMeters},{parsed.clickTapSeconds,expected.clickTapSeconds},
         {parsed.clickHoldSeconds,expected.clickHoldSeconds},{parsed.clickPulseSeconds,expected.clickPulseSeconds},
-        {parsed.dualClickWindowSeconds,expected.dualClickWindowSeconds},{parsed.menuHoldSeconds,expected.menuHoldSeconds},
+        {parsed.dualClickWindowSeconds,expected.dualClickWindowSeconds},{parsed.dualClickHoldSeconds,expected.dualClickHoldSeconds},{parsed.menuHoldSeconds,expected.menuHoldSeconds},
         {parsed.palmFacing,expected.palmFacing},{parsed.trackingGraceSeconds,expected.trackingGraceSeconds},
         {parsed.releaseSeconds,expected.releaseSeconds},{parsed.debounceSeconds,expected.debounceSeconds},
         {parsed.posePitchDegrees,expected.posePitchDegrees},{parsed.poseForwardMeters,expected.poseForwardMeters}};
@@ -412,7 +413,10 @@ void test_both_middle_pinches_press_both_clicks(){
     Simulation sim;
     sim.hold(rest(0),rest(1),.1);
     sim.hold(rest(0,pinch(MIDDLE)),rest(1),.05);
-    sim.hold(rest(0,pinch(MIDDLE)),rest(1,pinch(MIDDLE)),.1);
+    sim.hold(rest(0,pinch(MIDDLE)),rest(1,pinch(MIDDLE)),.2);
+    CHECK(!sim.engine.dual());
+    CHECK(!sim.left().click&&!sim.right().click);
+    sim.hold(rest(0,pinch(MIDDLE)),rest(1,pinch(MIDDLE)),.2);
     CHECK(sim.engine.dual());
     CHECK(sim.left().click&&sim.right().click);
     GxInput input{};input.size=sizeof(input);input.version=1;
@@ -430,6 +434,65 @@ void test_both_middle_pinches_press_both_clicks(){
     for(int i=0;i<20;++i){sim.step(rest(0),rest(1));clicked|=sim.left().click||sim.right().click;}
     CHECK(!clicked);
     CHECK(!sim.engine.dual());
+}
+
+void test_walking_and_turning_together_is_not_a_chord(){
+    Simulation sim;
+    sim.hold(rest(0),rest(1),.1);
+    Pose left=rest(0,pinch(MIDDLE));
+    sim.hold(left,rest(1),.1);
+    Pose right=rest(1,pinch(MIDDLE));
+    sim.hold(left,right,.1);
+    left.position=kLeftRest+vec(0,0,-.07);
+    right.position=kRightRest+vec(.05,0,0);
+    bool clicked=false;
+    for(int i=0;i<60;++i){sim.step(left,right);clicked|=sim.left().click||sim.right().click;}
+    CHECK(!clicked);
+    CHECK(!sim.engine.dual());
+    CHECK(sim.left().stick[1]>.5f);
+    CHECK(sim.right().stick[0]>.3f);
+}
+
+void test_click_availability_reports_hand_presence(){
+    ControllerState neutral[2];neutral[0].active=neutral[1].active=true;
+    GxInput both{};both.size=sizeof(both);both.version=1;
+    merge(both,neutral,3);
+    CHECK(both.reserved&GX_INPUT_BOTH_CLICKS);
+    CHECK(!(both.buttons&(GX_LCLICK|GX_RCLICK)));
+    ControllerState oneLost[2];oneLost[0].active=true;
+    GxInput lostInput{};lostInput.size=sizeof(lostInput);lostInput.version=1;lostInput.reserved=GX_INPUT_BOTH_CLICKS;
+    merge(lostInput,oneLost,3);
+    CHECK(!(lostInput.reserved&GX_INPUT_BOTH_CLICKS));
+    GxInput mixed{};mixed.size=sizeof(mixed);mixed.version=1;mixed.active_hands=2;
+    merge(mixed,neutral,1);
+    CHECK(!(mixed.reserved&GX_INPUT_BOTH_CLICKS));
+    GxInput steam{};steam.size=sizeof(steam);steam.version=1;steam.reserved=GX_INPUT_STEAMVR;
+    merge(steam,neutral,3);
+    CHECK(steam.reserved&GX_INPUT_STEAMVR);
+}
+
+void test_disabling_index_pull_releases_trigger(){
+    Simulation sim;
+    sim.hold(rest(0),rest(1),.1);
+    sim.hold(rest(0),rest(1,finger_gun()),.2);
+    sim.hold(rest(0),rest(1,fist()),.1);
+    CHECK(sim.right().trigger==1);
+    sim.settings.indexPullTrigger=false;
+    sim.step(rest(0),rest(1,fist()));
+    CHECK(sim.right().trigger==0);
+}
+
+void test_filter_repeats_same_frame_result(){
+    PoseFilter filter;
+    const FilterTuning tuning=tuning_for(.4);
+    GxPose a{};a.qw=1;a.x=0;
+    filter.apply(a,1,tuning);
+    GxPose b{};b.qw=1;b.x=.01;
+    const GxPose first=filter.apply(b,1+kStep,tuning);
+    GxPose c{};c.qw=1;c.x=.02;
+    const GxPose repeat=filter.apply(c,1+kStep,tuning);
+    CHECK(first.x==repeat.x);
+    CHECK(first.x<.01);
 }
 
 void test_staggered_middle_pinches_stay_separate(){
@@ -524,7 +587,16 @@ void test_sprint_when_pushing_far_on_foot_only(){
     ControllerState states[2]={sim.left(),sim.right()};
     merge(input,states,3);
     CHECK(input.buttons&GX_A);
+    GxInput controllerRight{};controllerRight.size=sizeof(controllerRight);controllerRight.version=1;controllerRight.active_hands=2;
+    merge(controllerRight,states,1);
+    CHECK(!(controllerRight.buttons&GX_A));
     sim.inVehicle=true;
+    sim.step(left,rest(1));
+    CHECK(!sim.left().sprint);
+    sim.inVehicle=false;
+    sim.step(left,rest(1));
+    CHECK(sim.left().sprint);
+    sim.inMenu=true;
     sim.step(left,rest(1));
     CHECK(!sim.left().sprint);
 }
@@ -740,6 +812,10 @@ int main(){
         {"dragged_pinch_never_clicks",test_dragged_pinch_never_clicks},
         {"both_middle_pinches_press_both_clicks",test_both_middle_pinches_press_both_clicks},
         {"staggered_middle_pinches_stay_separate",test_staggered_middle_pinches_stay_separate},
+        {"walking_and_turning_together_is_not_a_chord",test_walking_and_turning_together_is_not_a_chord},
+        {"click_availability_reports_hand_presence",test_click_availability_reports_hand_presence},
+        {"disabling_index_pull_releases_trigger",test_disabling_index_pull_releases_trigger},
+        {"filter_repeats_same_frame_result",test_filter_repeats_same_frame_result},
         {"left_palm_pinch_opens_menu_without_trigger",test_left_palm_pinch_opens_menu_without_trigger},
         {"short_palm_pinch_does_not_open_menu",test_short_palm_pinch_does_not_open_menu},
         {"right_palm_pinch_is_reserved_for_the_system",test_right_palm_pinch_is_reserved_for_the_system},

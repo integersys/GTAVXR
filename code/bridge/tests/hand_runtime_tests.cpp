@@ -27,6 +27,7 @@ struct MockRuntime {
     std::vector<std::string> extensions;
     bool supportsHandTracking=true;
     bool failTrackerCreation=false;
+    bool rejectDataSource=false;
     bool failLocate=false;
     bool chainedUnobstructed[2]={false,false};
     int trackersCreated=0;
@@ -63,6 +64,7 @@ XrResult XRAPI_CALL system_properties(XrInstance,XrSystemId,XrSystemProperties* 
 XrResult XRAPI_CALL create_tracker(XrSession,const XrHandTrackerCreateInfoEXT* info,XrHandTrackerEXT* out){
     if(runtime.failTrackerCreation&&info->hand==XR_HAND_RIGHT_EXT)return XR_ERROR_FEATURE_UNSUPPORTED;
     const unsigned hand=info->hand==XR_HAND_RIGHT_EXT?1:0;
+    if(runtime.rejectDataSource&&info->next)return XR_ERROR_VALIDATION_FAILURE;
     for(auto* next=reinterpret_cast<const XrBaseInStructure*>(info->next);next;next=next->next)
         if(next->type==XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT){
             const auto* source=reinterpret_cast<const XrHandTrackingDataSourceInfoEXT*>(next);
@@ -245,6 +247,21 @@ void test_trackers_request_optical_data(){
     }
 }
 
+void test_rejected_data_source_retries_without_it(){
+    reset_runtime();write_settings("enabled=1\n");
+    runtime.rejectDataSource=true;
+    Harness h(true);
+    CHECK(h.logged("HAND_TRACKING_DATA_SOURCE_REJECTED"));
+    CHECK(h.logged("HAND_TRACKING_READY data_source=0"));
+    CHECK(runtime.trackersCreated==2);
+    h.read_for(0,60);
+    runtime.shape[1]=pinch(gx_hands::INDEX);
+    const GxInput in=h.read_for(0,80);
+    CHECK(in.trigger[1]>=.7f);
+    const GxInput controller=h.read(2);
+    CHECK(controller.trigger[1]==.2f);
+}
+
 void test_hands_drive_input_without_controllers(){
     reset_runtime();write_settings("enabled=1\n");
     Harness h(false);
@@ -420,6 +437,7 @@ int main(){
         {"settings_file_controls_request",test_settings_file_controls_request},
         {"disabled_mode_leaves_input_untouched",test_disabled_mode_leaves_input_untouched},
         {"trackers_request_optical_data",test_trackers_request_optical_data},
+        {"rejected_data_source_retries_without_it",test_rejected_data_source_retries_without_it},
         {"hands_drive_input_without_controllers",test_hands_drive_input_without_controllers},
         {"controller_wins_without_data_source",test_controller_wins_without_data_source},
         {"optical_data_source_takes_over_from_idle_controllers",test_optical_data_source_takes_over_from_idle_controllers},

@@ -40,6 +40,7 @@ public:
         const Vec3 p=vec(raw.x,raw.y,raw.z);
         Quat q=quat(raw.qx,raw.qy,raw.qz,raw.qw);
         const double dt=seconds-lastSeconds;
+        if(t.enabled&&primed&&dt==0&&length(p-position)<=.30)return to_pose(position,rotation);
         if(!t.enabled||!primed||!(dt>0)||dt>.25||length(p-position)>.30){
             primed=true;lastSeconds=seconds;position=p;rotation=q;velocity=Vec3();angularSpeed=0;
             return raw;

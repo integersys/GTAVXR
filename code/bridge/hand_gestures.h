@@ -53,6 +53,7 @@ struct Context {
     double seconds=0;
     HeadReference head;
     bool inVehicle=false;
+    bool inMenu=false;
 };
 
 struct ControllerState {
@@ -274,13 +275,13 @@ class HandGestures {
         }else if(stick.engaged&&!(stick.dual&&hand==0)&&!stick.holdClick){
             o.stick[0]=stick.value[0];o.stick[1]=stick.value[1];
         }
-        float pulled=(!wheelActive&&triggerPull.firing)?1.f:0.f;
+        float pulled=(!wheelActive&&s.indexPullTrigger&&triggerPull.firing)?1.f:0.f;
         o.trigger=wheelActive?0.f:(float(pinchStrength)>pulled?float(pinchStrength):pulled);
         o.click=c.seconds<clickPulseUntil||stick.holdClick;
         o.primary=pinchFinger==RING&&!pinchSuppressed;
         o.secondary=pinchFinger==LITTLE&&!pinchSuppressed;
         o.menu=hand==0&&menuCandidate&&c.seconds-menuSince>=s.menuHoldSeconds;
-        o.sprint=hand==0&&s.sprintDistanceMeters>0&&!c.inVehicle&&stick.engaged&&!stick.dual&&
+        o.sprint=hand==0&&s.sprintDistanceMeters>0&&!c.inVehicle&&!c.inMenu&&stick.engaged&&!stick.dual&&
             !stick.holdClick&&stick.magnitude>=s.sprintDistanceMeters;
         output=o;
     }
@@ -323,6 +324,7 @@ public:
             update_stick(in,c,s);
             update_pinch_strength(in,s);
             if(grip.on&&!wheelActive&&s.indexPullTrigger)triggerPull.update(in.curl[INDEX],s);
+            if(!s.indexPullTrigger)triggerPull.reset();
             if(grip.on&&wheelActive){
                 wheelStick.track(in.position,true,s);
                 if(wheelPull.update(in.curl[INDEX],s))clickPulseUntil=c.seconds+s.clickPulseSeconds;
@@ -343,32 +345,43 @@ public:
     }
 };
 
+enum DualPhase {DUAL_NONE,DUAL_CANDIDATE,DUAL_ACTIVE};
+
 class GestureEngine {
     HandGestures hands[2]={HandGestures(0),HandGestures(1)};
+    DualPhase dualPhase=DUAL_NONE;
     bool dualActive=false;
 
-    void update_dual(const Settings& s){
+    void cancel_candidate(){
+        for(auto& h:hands)if(h.stick.engaged)h.stick.dual=false;
+        dualPhase=DUAL_NONE;
+    }
+
+    void update_dual(const Context& c,const Settings& s){
         VirtualStick& left=hands[0].stick;
         VirtualStick& right=hands[1].stick;
-        if(dualActive){
-            if(!left.engaged||!right.engaged||!hands[0].tracked()||!hands[1].tracked())dualActive=false;
-            return;
+        const bool bothHeld=left.engaged&&right.engaged&&hands[0].tracked()&&hands[1].tracked();
+        if(dualPhase==DUAL_ACTIVE){
+            if(!bothHeld)dualPhase=DUAL_NONE;
+        }else if(dualPhase==DUAL_CANDIDATE){
+            if(!bothHeld||left.moved||right.moved)cancel_candidate();
+            else if(c.seconds-(left.since>right.since?left.since:right.since)>=s.dualClickHoldSeconds)dualPhase=DUAL_ACTIVE;
+        }else if(hands[0].stick_engaged_still()&&hands[1].stick_engaged_still()&&
+                 std::abs(left.since-right.since)<=s.dualClickWindowSeconds){
+            dualPhase=DUAL_CANDIDATE;left.dual=true;right.dual=true;
         }
-        if(hands[0].stick_engaged_still()&&hands[1].stick_engaged_still()&&
-           std::abs(left.since-right.since)<=s.dualClickWindowSeconds){
-            dualActive=true;left.dual=true;right.dual=true;
-        }
+        dualActive=dualPhase==DUAL_ACTIVE;
     }
 
 public:
     void update(const HandFeatures in[2],const Context& c,const Settings& s,const bool allowed[2]){
         for(unsigned h=0;h<2;++h)hands[h].update(in[h],c,s,allowed[h]);
-        update_dual(s);
+        update_dual(c,s);
     }
 
     void request_release(double seconds){
         for(auto& h:hands)h.request_release(seconds);
-        dualActive=false;
+        dualActive=false;dualPhase=DUAL_NONE;
     }
 
     ControllerState state(unsigned hand)const{

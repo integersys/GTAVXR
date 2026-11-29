@@ -385,7 +385,7 @@ struct Session {
         if(!actions.native_rumble(spatialOwnerGate.issuedHeavy,spatialOwnerGate.issuedLight))
             if(!compact_logging&&(frame<=5||frame%120==0))log("NATIVE_HAPTIC_UNAVAILABLE frame="+std::to_string(frame));
         if(!running||terminal||!anchored||state!=XR_SESSION_STATE_FOCUSED||!timing.predictedDisplayTime||GetTickCount64()-last_pose_tick>250){
-            handTracking.apply_input(out,space,0,false,panelPlacements.vehicleValid!=0);spatialOwnerGate.owners(out);return out;}
+            handTracking.apply_input(out,space,0,false,panelPlacements.vehicleValid!=0,overlayState.visible||panel);spatialOwnerGate.owners(out);return out;}
         XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};li.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         li.displayTime=timing.predictedDisplayTime+timing.predictedDisplayPeriod;li.space=space;
         std::array<XrView,2> v{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
@@ -405,7 +405,7 @@ struct Session {
             }
             pose_receipt(rejected,renormalized);
         }
-        handTracking.apply_input(out,space,li.displayTime,true,panelPlacements.vehicleValid!=0);
+        handTracking.apply_input(out,space,li.displayTime,true,panelPlacements.vehicleValid!=0,overlayState.visible||panel);
         spatialOwnerGate.owners(out);
         return out;
     }

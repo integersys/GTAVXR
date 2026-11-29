@@ -22,6 +22,7 @@ inline float bounded_unit(float v){return std::isfinite(v)?(v<0?0.f:(v>1?1.f:v))
 
 inline void merge(GxInput& input,const ControllerState states[2],unsigned overrideMask){
     if(!(overrideMask&3u))return;
+    const bool controllerClicks=(input.reserved&GX_INPUT_BOTH_CLICKS)!=0;
     for(unsigned h=0;h<2;++h){
         if(!(overrideMask&(1u<<h)))continue;
         const ControllerState& s=states[h];
@@ -37,9 +38,13 @@ inline void merge(GxInput& input,const ControllerState states[2],unsigned overri
         input.grip[h]=bounded_unit(s.grip);
         input.buttons|=hand_buttons(h,s);
     }
-    if((overrideMask&1u)&&states[0].active&&states[0].sprint)input.buttons|=GX_A;
-    const bool bothClicks=(input.buttons&GX_LCLICK)&&(input.buttons&GX_RCLICK);
-    input.reserved=(input.reserved&~uint32_t(GX_INPUT_BOTH_CLICKS))|(bothClicks?uint32_t(GX_INPUT_BOTH_CLICKS):0u);
+    if((overrideMask&3u)==3u&&states[0].active&&states[1].active&&states[0].sprint)input.buttons|=GX_A;
+    bool clicksAvailable=true;
+    for(unsigned h=0;h<2;++h){
+        if(overrideMask&(1u<<h))clicksAvailable=clicksAvailable&&states[h].active;
+        else clicksAvailable=clicksAvailable&&controllerClicks&&(input.active_hands&(1u<<h));
+    }
+    input.reserved=(input.reserved&~uint32_t(GX_INPUT_BOTH_CLICKS))|(clicksAvailable?uint32_t(GX_INPUT_BOTH_CLICKS):0u);
 }
 
 }
