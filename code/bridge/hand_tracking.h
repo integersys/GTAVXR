@@ -189,7 +189,7 @@ class HandTracking {
     }
 
     void publish_diagnostics(){
-        if(!settings.diagnostics){close_channel();return;}
+        if(!settings.diagnostics||!settingsPresent){close_channel();return;}
         const uint64_t now=gx_diag::channel_micros();
         if(!channel.is_open()){
             if(now<channelRetryAt)return;

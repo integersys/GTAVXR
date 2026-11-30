@@ -168,15 +168,20 @@ class ChannelWriter {
     uint64_t published=0;
 
 public:
-    bool open(const ChannelName& name){owner=false;readerSeen=false;return region.open(name)&&region.compatible();}
+    bool open(const ChannelName& name){
+        owner=false;readerSeen=false;
+        if(!region.open(name))return false;
+        if(!region.compatible()){region.close();return false;}
+        return true;
+    }
     bool is_open()const{return region.is_open();}
 
     void close(){
         if(region.is_open()&&owner){
             ChannelHeader& h=region.get()->header;
             uint32_t expected=token;
-            shared(h.writerToken).compare_exchange_strong(expected,0u,std::memory_order_acq_rel);
-            shared(h.writerHeartbeat).store(0,std::memory_order_release);
+            if(shared(h.writerToken).compare_exchange_strong(expected,0u,std::memory_order_acq_rel))
+                shared(h.writerHeartbeat).store(0,std::memory_order_release);
         }
         owner=false;
         region.close();
@@ -190,7 +195,7 @@ public:
         uint32_t current=shared(h.writerToken).load(std::memory_order_acquire);
         if(current==token){owner=true;return true;}
         const uint64_t beat=shared(h.writerHeartbeat).load(std::memory_order_acquire);
-        const bool free=current==0||beat==0||now<beat||now-beat>kWriterTakeoverMicros;
+        const bool free=current==0||beat==0||(now>beat&&now-beat>kWriterTakeoverMicros);
         if(!free){owner=false;return false;}
         if(!shared(h.writerToken).compare_exchange_strong(current,token,std::memory_order_acq_rel)){owner=false;return false;}
         shared(h.writerPid).store(process_id(),std::memory_order_relaxed);

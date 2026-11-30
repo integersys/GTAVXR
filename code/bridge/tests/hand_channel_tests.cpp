@@ -172,6 +172,30 @@ void test_second_writer_cannot_interfere(){
     CHECK(reader.read(*out,kSecond+40)==READ_OK&&out->frame==2);
 }
 
+void test_clock_skew_never_steals_a_live_channel(){
+    Cleanup c{unique_name("skew")};
+    ChannelWriter first,second;
+    first.open(c.name);second.open(c.name);
+    CHECK(first.publish(*make_frame(1),10*kSecond));
+    CHECK(!second.publish(*make_frame(2),9*kSecond));
+    CHECK(!second.owns());
+    ChannelReader reader;reader.open(c.name);
+    auto out=std::make_unique<Frame>();
+    CHECK(reader.read(*out,10*kSecond+10)==READ_OK&&out->frame==1);
+}
+
+void test_stale_owner_close_keeps_new_heartbeat(){
+    Cleanup c{unique_name("close_after_takeover")};
+    ChannelWriter old,fresh;
+    old.open(c.name);fresh.open(c.name);
+    CHECK(old.publish(*make_frame(1),kSecond));
+    CHECK(fresh.publish(*make_frame(2),kSecond+kWriterTakeoverMicros+10));
+    old.close();
+    ChannelReader reader;reader.open(c.name);
+    auto out=std::make_unique<Frame>();
+    CHECK(reader.read(*out,kSecond+kWriterTakeoverMicros+20)==READ_OK&&out->frame==2);
+}
+
 void test_incompatible_layout_is_refused(){
     Cleanup c{unique_name("version")};
     SharedRegion raw;raw.open(c.name);
@@ -181,6 +205,7 @@ void test_incompatible_layout_is_refused(){
     CHECK(reader.read(*out,kSecond)==READ_VERSION_MISMATCH);
     ChannelWriter writer;
     CHECK(!writer.open(c.name));
+    CHECK(!writer.is_open());
     CHECK(!writer.publish(*make_frame(1),kSecond));
     raw.get()->header.version=kChannelVersion;
     ChannelWriter fixed;fixed.open(c.name);
@@ -254,6 +279,8 @@ int main(){
     test_writer_exit_and_restart();
     test_crashed_writer_goes_stale_then_is_replaced();
     test_second_writer_cannot_interfere();
+    test_clock_skew_never_steals_a_live_channel();
+    test_stale_owner_close_keeps_new_heartbeat();
     test_incompatible_layout_is_refused();
     test_no_torn_frames_under_load();
     test_publish_cost_is_small();

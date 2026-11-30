@@ -370,6 +370,18 @@ void test_diagnostics_can_be_turned_off(){
     CHECK(!h.tracking.visualizer_connected());
 }
 
+void test_no_settings_file_publishes_nothing(){
+    reset_runtime();remove_settings();
+    Harness h(false);
+    const std::wstring name=test_channel(L"nosettings");
+    h.tracking.set_diagnostic_channel(name);
+    gx_diag::ChannelReader reader;reader.open(name);
+    auto frame=std::make_unique<gx_diag::Frame>();
+    for(int k=0;k<5;++k){reader.read(*frame,gx_diag::channel_micros());h.read(0);}
+    CHECK(reader.read(*frame,gx_diag::channel_micros())==gx_diag::READ_NO_PRODUCER);
+    CHECK(!h.logged("DIAGNOSTICS_CHANNEL_OPEN"));
+}
+
 void test_controller_wins_without_data_source(){
     reset_runtime();write_settings("enabled=1\n");
     Harness h(false);
@@ -546,6 +558,7 @@ int main(){
         {"diagnostics_reach_a_visualizer",test_diagnostics_reach_a_visualizer},
         {"visualizer_loss_leaves_input_unchanged",test_visualizer_loss_leaves_input_unchanged},
         {"diagnostics_can_be_turned_off",test_diagnostics_can_be_turned_off},
+        {"no_settings_file_publishes_nothing",test_no_settings_file_publishes_nothing},
     };
     for(const auto& t:tests){
         const int before=failures;
