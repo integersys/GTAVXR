@@ -99,23 +99,61 @@ inline bool plausible_distance(const HandSample& s,unsigned a,unsigned b,double 
     return d>=low&&d<=high;
 }
 
-inline bool usable(const HandSample& s){
-    if(!s.active)return false;
-    for(unsigned j=0;j<JOINT_COUNT;++j){
-        const Joint& joint=s.joints[j];
-        if(!joint.valid||!finite(joint.position)||!finite(joint.orientation))return false;
+enum SampleProblem {
+    SAMPLE_OK,SAMPLE_INACTIVE,SAMPLE_JOINT_INVALID,SAMPLE_NOT_FINITE,SAMPLE_BAD_ROTATION,
+    SAMPLE_UNTRACKED,SAMPLE_PALM_WRIST,SAMPLE_THUMB_BONE,SAMPLE_FINGER_BONE
+};
+
+inline const char* sample_problem_name(SampleProblem problem){
+    switch(problem){
+    case SAMPLE_OK:return "ok";
+    case SAMPLE_INACTIVE:return "inactive";
+    case SAMPLE_JOINT_INVALID:return "joint_invalid";
+    case SAMPLE_NOT_FINITE:return "not_finite";
+    case SAMPLE_BAD_ROTATION:return "bad_rotation";
+    case SAMPLE_UNTRACKED:return "palm_and_wrist_untracked";
+    case SAMPLE_PALM_WRIST:return "palm_wrist_distance";
+    case SAMPLE_THUMB_BONE:return "thumb_bone_length";
+    case SAMPLE_FINGER_BONE:return "finger_bone_length";
     }
+    return "unknown";
+}
+
+inline SampleProblem sample_problem(const HandSample& s,unsigned* joint=nullptr){
+    unsigned ignored=0;
+    unsigned& where=joint?*joint:ignored;
+    where=0;
+    if(!s.active)return SAMPLE_INACTIVE;
+    for(unsigned j=0;j<JOINT_COUNT;++j){
+        const Joint& item=s.joints[j];
+        where=j;
+        if(!item.valid)return SAMPLE_JOINT_INVALID;
+        if(!finite(item.position)||!finite(item.orientation))return SAMPLE_NOT_FINITE;
+    }
+    where=PALM;
     const double palmNorm=norm(s.joints[PALM].orientation);
-    if(std::abs(palmNorm-1)>.01)return false;
-    if(!s.joints[PALM].tracked&&!s.joints[WRIST].tracked)return false;
-    if(!plausible_distance(s,PALM,WRIST,.015,.12))return false;
-    for(unsigned j=THUMB_METACARPAL;j<THUMB_TIP;++j)if(!plausible_distance(s,j,j+1,.004,.09))return false;
+    if(std::abs(palmNorm-1)>.01)return SAMPLE_BAD_ROTATION;
+    if(!s.joints[PALM].tracked&&!s.joints[WRIST].tracked)return SAMPLE_UNTRACKED;
+    if(!plausible_distance(s,PALM,WRIST,.015,.12))return SAMPLE_PALM_WRIST;
+    for(unsigned j=THUMB_METACARPAL;j<THUMB_TIP;++j){
+        where=j;
+        if(!plausible_distance(s,j,j+1,.004,.09))return SAMPLE_THUMB_BONE;
+    }
     for(int f=INDEX;f<=LITTLE;++f){
         const unsigned base=finger_base(Finger(f));
-        if(!plausible_distance(s,PALM,base+1,.015,.12))return false;
-        for(unsigned j=base+1;j<base+4;++j)if(!plausible_distance(s,j,j+1,.004,.08))return false;
+        where=base+1;
+        if(!plausible_distance(s,PALM,base+1,.015,.12))return SAMPLE_FINGER_BONE;
+        for(unsigned j=base+1;j<base+4;++j){
+            where=j;
+            if(!plausible_distance(s,j,j+1,.004,.08))return SAMPLE_FINGER_BONE;
+        }
     }
-    return true;
+    where=0;
+    return SAMPLE_OK;
+}
+
+inline bool usable(const HandSample& s){
+    return sample_problem(s)==SAMPLE_OK;
 }
 
 inline Frame palm_frame(const HandSample& s){

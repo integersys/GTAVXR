@@ -153,7 +153,7 @@ struct Harness {
     }
 
     bool logged(const std::string& prefix)const{
-        for(const auto& l:lines)if(l.rfind(prefix,0)==0)return true;
+        for(const auto& l:lines)if(l.find(prefix)!=std::string::npos)return true;
         return false;
     }
 
@@ -273,7 +273,7 @@ void test_hands_drive_input_without_controllers(){
     CHECK(in.trigger[1]>=.7f);
     CHECK(in.grip[0]==1.f);
     CHECK(!(in.buttons&GX_B));
-    CHECK(h.logged("HAND_INPUT hand=1 source=hands"));
+    CHECK(h.logged("[R] HAND_INPUT source=hands"));
 }
 
 void test_controller_wins_without_data_source(){

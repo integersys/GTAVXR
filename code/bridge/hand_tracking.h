@@ -1,6 +1,6 @@
 #pragma once
 #include "hand_extensions.h"
-#include "hand_input.h"
+#include "hand_pipeline.h"
 #include "hand_filter.h"
 #include "hands.h"
 #include "pose_validation.h"
@@ -25,16 +25,16 @@ class HandTracking {
     bool ready=false;
     bool restartNoticeLogged=false;
     gx_hands::Settings settings;
+    gx_hands::EventLog ownLog;
+    gx_hands::EventLog* events=&ownLog;
     std::wstring settingsPath;
     FILETIME settingsStamp{};
     bool settingsPresent=false;
     uint64_t settingsCheckedTick=0;
-    gx_hands::GestureEngine engine;
+    gx_hands::HandPipeline pipeline;
     gx_hands::PoseFilter gripFilters[2];
     gx_hands::PoseFilter aimFilters[2];
-    unsigned overrideMask=0;
-    unsigned reportedMask=0;
-    uint64_t locateFailures=0;
+    gx_hands::LogThrottle locateThrottle[2];
     LONGLONG qpcFrequency=0;
 
     double now_seconds()const{
@@ -44,15 +44,16 @@ class HandTracking {
 
     void load_settings(){
         gx_hands::ParseReport report;
-        const bool wasEnabled=settings.enabled;
         gx_hands::Settings loaded;
         settingsPresent=read_hand_settings(settingsPath,loaded,report);
         settings=settingsPresent?loaded:gx_hands::Settings();
-        log("HAND_SETTINGS present="+std::to_string(settingsPresent?1:0)+" enabled="+std::to_string(settings.enabled?1:0)+
-            " accepted="+std::to_string(report.accepted)+" rejected="+std::to_string(report.rejected));
-        if(wasEnabled&&!settings.enabled)engine.request_release(now_seconds());
+        pipeline.set_settings(settings,now_seconds());
+        events->write(report.rejected?gx_hands::LOG_WARNING:gx_hands::LOG_INFO,-1,"HAND_SETTINGS",
+            "present="+std::to_string(settingsPresent?1:0)+" enabled="+std::to_string(settings.enabled?1:0)+
+            " accepted="+std::to_string(report.accepted)+" rejected="+std::to_string(report.rejected)+
+            " log_level="+gx_hands::level_name(settings.logLevel));
         if(settings.enabled&&!extensions.tracking&&session&&!restartNoticeLogged){
-            restartNoticeLogged=true;log("HAND_TRACKING_RESTART_REQUIRED");
+            restartNoticeLogged=true;events->write(gx_hands::LOG_WARNING,-1,"HAND_TRACKING_RESTART_REQUIRED");
         }
     }
 
@@ -93,7 +94,10 @@ class HandTracking {
         info.baseSpace=base;info.time=time;
         const XrResult result=locateJoints(trackers[hand],&info,&locations);
         if(XR_FAILED(result)){
-            if(++locateFailures==1||locateFailures%600==0)log("HAND_LOCATE_FAILED hand="+std::to_string(hand)+" result="+std::to_string(int(result)));
+            unsigned suppressed=0;
+            if(locateThrottle[hand].allow(now_seconds(),1,10.0,suppressed))
+                events->write(gx_hands::LOG_WARNING,int(hand),"HAND_LOCATE_FAILED","result="+std::to_string(int(result))+
+                              (suppressed?" suppressed="+std::to_string(suppressed):""));
             return false;
         }
         const bool optical=!extensions.dataSource||(source.isActive&&source.dataSource==XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT);
@@ -130,35 +134,36 @@ class HandTracking {
         return XR_SUCCESS;
     }
 
-    bool claims(unsigned hand,bool featuresValid,uint32_t controllerMask)const{
-        if(!ready||!settings.enabled||!featuresValid)return false;
-        const bool controllerActive=(controllerMask&(1u<<hand))!=0;
-        return extensions.dataSource||!controllerActive||simpleProfileActive[hand];
-    }
-
-    void report_sources(){
-        if(overrideMask==reportedMask)return;
-        for(unsigned h=0;h<2;++h)if((overrideMask^reportedMask)&(1u<<h))
-            log("HAND_INPUT hand="+std::to_string(h)+" source="+((overrideMask&(1u<<h))?"hands":"controller"));
-        reportedMask=overrideMask;
-    }
-
     gx_hands::PoseOptions pose_options()const{
         gx_hands::PoseOptions o;o.pitchDegrees=settings.posePitchDegrees;o.forwardMeters=settings.poseForwardMeters;
         return o;
     }
 
-public:
-    std::function<void(const std::string&)> log=[](const std::string&){};
+    void log(const std::string& line){events->write(gx_hands::LOG_INFO,-1,line.c_str());}
 
-    void configure(const std::function<void(const std::string&)>& logger){
-        log=logger;
+    void start(){
+        pipeline.set_log(*events);
         LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);qpcFrequency=frequency.QuadPart;
         settingsPath=hand_settings_path();
         hand_settings_stamp(settingsPath,settingsStamp);
         settingsCheckedTick=GetTickCount64();
         load_settings();
     }
+
+public:
+    void configure(const std::function<void(const std::string&)>& logger){
+        ownLog.set_sink([logger](gx_hands::LogLevel,const std::string& line){logger(line);});
+        events=&ownLog;
+        start();
+    }
+
+    void configure(gx_hands::EventLog& shared){
+        events=&shared;
+        start();
+    }
+
+    gx_hands::EventLog& event_log(){return *events;}
+    const gx_hands::HandPipeline& state()const{return pipeline;}
 
     bool wanted()const{return settings.enabled;}
 
@@ -203,41 +208,29 @@ public:
 
     void apply_input(GxInput& out,XrSpace base,XrTime time,bool live,bool inVehicle,bool inMenu=false){
         refresh_settings();
-        if(!ready||(!settings.enabled&&!overrideMask))return;
+        if(!ready||(!settings.enabled&&!pipeline.override_mask())){
+            pipeline.idle(out,now_seconds());
+            return;
+        }
         refresh_profiles();
-        const uint32_t controllerMask=out.active_hands;
-        gx_hands::HandFeatures features[2];
-        bool allowed[2]={false,false};
+        gx_hands::FrameInput frame;
+        frame.seconds=now_seconds();
+        frame.live=live;
+        frame.inVehicle=inVehicle;
+        frame.inMenu=inMenu;
+        frame.dataSource=extensions.dataSource;
         for(unsigned h=0;h<2;++h){
-            gx_hands::HandSample sample;
-            if(live&&locate(h,base,time,sample))features[h]=gx_hands::extract_features(sample);
-            allowed[h]=claims(h,features[h].valid,controllerMask)||!features[h].valid;
-            if(!settings.enabled)allowed[h]=false;
+            frame.simpleProfile[h]=simpleProfileActive[h];
+            frame.located[h]=live&&locate(h,base,time,frame.samples[h]);
         }
-        gx_hands::Context context;
-        context.seconds=now_seconds();
-        context.head=gx_hands::head_reference(out.head,live&&out.head_valid);
-        context.inVehicle=inVehicle;
-        context.inMenu=inMenu;
-        engine.update(features,context,settings,allowed);
-        gx_hands::ControllerState states[2];
-        unsigned mask=0;
-        for(unsigned h=0;h<2;++h){
-            states[h]=engine.state(h);
-            const bool controllerActive=(controllerMask&(1u<<h))!=0;
-            const bool controllerWins=controllerActive&&!simpleProfileActive[h]&&!claims(h,features[h].valid,controllerMask);
-            if(engine.phase(h)!=gx_hands::LOST&&!controllerWins)mask|=1u<<h;
-        }
-        overrideMask=mask;
-        gx_hands::merge(out,states,overrideMask);
-        report_sources();
+        pipeline.process(out,frame);
     }
 
-    unsigned override_mask()const{return overrideMask;}
+    unsigned override_mask()const{return pipeline.override_mask();}
 
     bool hand_pose(unsigned hand,XrSpace base,XrTime time,bool aim,GxPose& pose){
         pose=GxPose{};
-        if(hand>=2||!(overrideMask&(1u<<hand)))return false;
+        if(hand>=2||!(pipeline.override_mask()&(1u<<hand)))return false;
         gx_hands::PoseFilter& filter=aim?aimFilters[hand]:gripFilters[hand];
         gx_hands::HandSample sample;
         if(!locate(hand,base,time,sample)||!gx_hands::usable(sample)){filter.reset();return false;}
@@ -250,6 +243,7 @@ public:
     }
 
     void apply_poses(GxHandTargets& out,XrSpace base,XrTime time,bool aim){
+        const unsigned overrideMask=pipeline.override_mask();
         if(!overrideMask)return;
         for(unsigned h=0;h<2;++h){
             if(!(overrideMask&(1u<<h)))continue;
@@ -260,10 +254,10 @@ public:
 
     void close(){
         destroy_trackers();
-        ready=false;session=XR_NULL_HANDLE;overrideMask=0;reportedMask=0;
+        ready=false;session=XR_NULL_HANDLE;
         for(auto& f:gripFilters)f.reset();
         for(auto& f:aimFilters)f.reset();
-        engine=gx_hands::GestureEngine();
+        pipeline.reset();
     }
 };
 

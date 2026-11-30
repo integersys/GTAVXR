@@ -70,6 +70,88 @@ struct ControllerState {
 
 enum Phase {LOST,TRACKED,GRACE,RELEASING};
 
+inline const char* phase_name(Phase phase){
+    switch(phase){
+    case LOST:return "lost";
+    case TRACKED:return "tracked";
+    case GRACE:return "grace";
+    case RELEASING:return "releasing";
+    }
+    return "unknown";
+}
+
+enum PinchBlock {
+    PINCH_OK,PINCH_FAR,PINCH_AMBIGUOUS,PINCH_UNTRACKED,PINCH_INDEX_CURLED,PINCH_GRIP_HELD,PINCH_FINGER_CURLED,
+    PINCH_OTHERS_CURLED,PINCH_COOLDOWN,PINCH_WAIT_OPEN,PINCH_DEBOUNCE,PINCH_ACTIVE,PINCH_SUPPRESSED,PINCH_OTHER_ACTIVE,
+    PINCH_NO_DATA
+};
+
+inline const char* pinch_block_name(PinchBlock block){
+    switch(block){
+    case PINCH_OK:return "ok";
+    case PINCH_FAR:return "far";
+    case PINCH_AMBIGUOUS:return "ambiguous";
+    case PINCH_UNTRACKED:return "tips_untracked";
+    case PINCH_INDEX_CURLED:return "index_curled";
+    case PINCH_GRIP_HELD:return "grip_held";
+    case PINCH_FINGER_CURLED:return "finger_curled";
+    case PINCH_OTHERS_CURLED:return "other_fingers_curled";
+    case PINCH_COOLDOWN:return "cooldown";
+    case PINCH_WAIT_OPEN:return "wait_for_open_hand";
+    case PINCH_DEBOUNCE:return "debounce";
+    case PINCH_ACTIVE:return "active";
+    case PINCH_SUPPRESSED:return "suppressed_palm_facing";
+    case PINCH_OTHER_ACTIVE:return "other_pinch_active";
+    case PINCH_NO_DATA:return "no_data";
+    }
+    return "unknown";
+}
+
+inline bool pinch_rejected(PinchBlock block){
+    return block!=PINCH_OK&&block!=PINCH_FAR&&block!=PINCH_DEBOUNCE&&block!=PINCH_ACTIVE&&block!=PINCH_NO_DATA;
+}
+
+inline const char* finger_name(int finger){
+    switch(finger){
+    case INDEX:return "index";
+    case MIDDLE:return "middle";
+    case RING:return "ring";
+    case LITTLE:return "little";
+    default:return "none";
+    }
+}
+
+struct GestureInspection {
+    Phase phase=LOST;
+    double lastValidAge=-1;
+    bool gripOn=false;
+    double gripValue=0;
+    bool facingOn=false;
+    bool facingValid=false;
+    double facingAlignment=0;
+    int pinchFinger=-1;
+    int candidateFinger=-1;
+    PinchBlock fingerBlock[FINGER_COUNT]={PINCH_NO_DATA,PINCH_NO_DATA,PINCH_NO_DATA,PINCH_NO_DATA};
+    bool blockedUntilOpen=false;
+    double cooldownRemaining=0;
+    bool pinchSuppressed=false;
+    bool menuCandidate=false;
+    double menuHeld=0;
+    bool triggerArmed=false;
+    bool triggerFiring=false;
+    double pinchStrength=0;
+    bool wheelActive=false;
+    bool inShoulderZone=false;
+    bool stickEngaged=false;
+    bool stickMoved=false;
+    bool stickHoldClick=false;
+    bool stickDual=false;
+    double stickMagnitude=0;
+    double stickHeld=0;
+    float stickValue[2]={0,0};
+    float wheelValue[2]={0,0};
+};
+
 const int NO_FINGER=-1;
 
 struct Latch {
@@ -151,6 +233,10 @@ class HandGestures {
     bool wheelActive=false;
     double clickPulseUntil=-1;
     double pinchStrength=0;
+    double facingAlignment=0;
+    bool facingValid=false;
+    HandFeatures seen;
+    HeadReference seenHead;
 
     static bool in_shoulder_zone(unsigned side,Vec3 position,const HeadReference& head){
         if(!head.valid)return false;
@@ -161,14 +247,34 @@ class HandGestures {
         return side==0?(lateral<0&&lateral>-.40):(lateral>0&&lateral<.40);
     }
 
-    bool finger_allowed(int f,const HandFeatures& in)const{
-        if(!in.pinchTracked[f])return false;
-        if(f==INDEX)return in.curl[INDEX]<=.85;
-        if(grip.on)return false;
-        if(in.curl[f]>.75)return false;
+    PinchBlock finger_block(int f,const HandFeatures& in)const{
+        if(!in.pinchTracked[f])return PINCH_UNTRACKED;
+        if(f==INDEX)return in.curl[INDEX]<=.85?PINCH_OK:PINCH_INDEX_CURLED;
+        if(grip.on)return PINCH_GRIP_HELD;
+        if(in.curl[f]>.75)return PINCH_FINGER_CURLED;
         double others=0;unsigned count=0;
         for(int k=MIDDLE;k<=LITTLE;++k)if(k!=f){others+=in.curl[k];++count;}
-        return others/count<.55;
+        return others/count<.55?PINCH_OK:PINCH_OTHERS_CURLED;
+    }
+
+    bool finger_allowed(int f,const HandFeatures& in)const{return finger_block(f,in)==PINCH_OK;}
+
+    PinchBlock inspect_finger(int f,double seconds,const Settings& s)const{
+        if(!seen.valid||phase!=TRACKED)return PINCH_NO_DATA;
+        if(pinchFinger==f)return pinchSuppressed?PINCH_SUPPRESSED:PINCH_ACTIVE;
+        if(seen.pinch[f]>s.pinchActivateMeters)return PINCH_FAR;
+        if(pinchFinger!=NO_FINGER)return PINCH_OTHER_ACTIVE;
+        if(blockedUntilOpen)return PINCH_WAIT_OPEN;
+        if(seconds<cooldownUntil)return PINCH_COOLDOWN;
+        int nearest=NO_FINGER;double nearestDistance=1e9,secondDistance=1e9;
+        for(int k=INDEX;k<=LITTLE;++k){
+            const double d=seen.pinch[k];
+            if(d<nearestDistance){secondDistance=nearestDistance;nearestDistance=d;nearest=k;}
+            else if(d<secondDistance)secondDistance=d;
+        }
+        if(nearest!=f||secondDistance-nearestDistance<s.pinchSeparationMeters)return PINCH_AMBIGUOUS;
+        const PinchBlock block=finger_block(f,seen);
+        return block==PINCH_OK?PINCH_DEBOUNCE:block;
     }
 
     int best_candidate(const HandFeatures& in,const Settings& s)const{
@@ -219,8 +325,11 @@ class HandGestures {
 
     void update_facing(const HandFeatures& in,const Context& c,const Settings& s){
         bool want=false;
+        facingValid=c.head.valid;
+        facingAlignment=0;
         if(c.head.valid){
             const double alignment=dot(normalized(in.palmNormal),normalized(c.head.position-in.position));
+            facingAlignment=alignment;
             want=facing.on?alignment>=s.palmFacing-.15:alignment>=s.palmFacing;
         }
         facing.update(want,c.seconds,s.debounceSeconds);
@@ -314,7 +423,43 @@ public:
         }
     }
 
+    void inspect(GestureInspection& out,double seconds,const Settings& s)const{
+        out=GestureInspection();
+        out.phase=phase;
+        out.lastValidAge=phase==LOST?-1:seconds-lastValid;
+        out.gripOn=grip.on;
+        out.gripValue=seen.valid?(seen.curl[MIDDLE]+seen.curl[RING]+seen.curl[LITTLE])/3:0;
+        out.facingOn=facing.on;
+        out.facingValid=facingValid&&seen.valid;
+        out.facingAlignment=facingAlignment;
+        out.pinchFinger=pinchFinger;
+        out.candidateFinger=candidateFinger;
+        for(int f=INDEX;f<=LITTLE;++f)out.fingerBlock[f]=inspect_finger(f,seconds,s);
+        out.blockedUntilOpen=blockedUntilOpen;
+        out.cooldownRemaining=seconds<cooldownUntil?cooldownUntil-seconds:0;
+        out.pinchSuppressed=pinchSuppressed;
+        out.menuCandidate=menuCandidate;
+        out.menuHeld=menuCandidate?seconds-menuSince:0;
+        out.triggerArmed=triggerPull.armed;
+        out.triggerFiring=triggerPull.firing&&s.indexPullTrigger&&!wheelActive;
+        out.pinchStrength=pinchStrength;
+        out.wheelActive=wheelActive;
+        out.inShoulderZone=seen.valid&&in_shoulder_zone(hand,seen.position,seenHead);
+        out.stickEngaged=stick.engaged;
+        out.stickMoved=stick.moved;
+        out.stickHoldClick=stick.holdClick;
+        out.stickDual=stick.dual;
+        out.stickMagnitude=stick.magnitude;
+        out.stickHeld=stick.engaged?seconds-stick.since:0;
+        out.stickValue[0]=stick.value[0];out.stickValue[1]=stick.value[1];
+        out.wheelValue[0]=wheelStick.value[0];out.wheelValue[1]=wheelStick.value[1];
+    }
+
+    const HandFeatures& last_features()const{return seen;}
+
     void update(const HandFeatures& in,const Context& c,const Settings& s,bool allowed){
+        seen=in.valid&&allowed?in:HandFeatures();
+        seenHead=c.head;
         if(in.valid&&allowed){
             if(phase==LOST||phase==RELEASING)reset_gestures(true);
             phase=TRACKED;lastValid=c.seconds;
@@ -392,6 +537,9 @@ public:
 
     Phase phase(unsigned hand)const{return hands[hand].current_phase();}
     bool dual()const{return dualActive;}
+    DualPhase dual_phase()const{return dualPhase;}
+    void inspect(unsigned hand,GestureInspection& out,double seconds,const Settings& s)const{hands[hand].inspect(out,seconds,s);}
+    const HandFeatures& last_features(unsigned hand)const{return hands[hand].last_features();}
 };
 
 }
