@@ -2,6 +2,7 @@
 #include "hand_extensions.h"
 #include "hand_pipeline.h"
 #include "hand_filter.h"
+#include "hand_xr_text.h"
 #include "hands.h"
 #include "pose_validation.h"
 #include <functional>
@@ -35,6 +36,8 @@ class HandTracking {
     gx_hands::PoseFilter gripFilters[2];
     gx_hands::PoseFilter aimFilters[2];
     gx_hands::LogThrottle locateThrottle[2];
+    gx_hands::RuntimeStatus runtime;
+    bool settingsLoaded=false;
     LONGLONG qpcFrequency=0;
 
     double now_seconds()const{
@@ -47,11 +50,14 @@ class HandTracking {
         gx_hands::Settings loaded;
         settingsPresent=read_hand_settings(settingsPath,loaded,report);
         settings=settingsPresent?loaded:gx_hands::Settings();
+        runtime.settingsPresent=settingsPresent;
         pipeline.set_settings(settings,now_seconds());
         events->write(report.rejected?gx_hands::LOG_WARNING:gx_hands::LOG_INFO,-1,"HAND_SETTINGS",
             "present="+std::to_string(settingsPresent?1:0)+" enabled="+std::to_string(settings.enabled?1:0)+
             " accepted="+std::to_string(report.accepted)+" rejected="+std::to_string(report.rejected)+
-            " log_level="+gx_hands::level_name(settings.logLevel));
+            " log_level="+gx_hands::level_name(settings.logLevel)+" diagnostics="+(settings.diagnostics?"1":"0")+
+            (settingsLoaded?" reload=1":""));
+        settingsLoaded=true;
         if(settings.enabled&&!extensions.tracking&&session&&!restartNoticeLogged){
             restartNoticeLogged=true;events->write(gx_hands::LOG_WARNING,-1,"HAND_TRACKING_RESTART_REQUIRED");
         }
@@ -96,7 +102,7 @@ class HandTracking {
         if(XR_FAILED(result)){
             unsigned suppressed=0;
             if(locateThrottle[hand].allow(now_seconds(),1,10.0,suppressed))
-                events->write(gx_hands::LOG_WARNING,int(hand),"HAND_LOCATE_FAILED","result="+std::to_string(int(result))+
+                events->write(gx_hands::LOG_WARNING,int(hand),"HAND_LOCATE_FAILED",gx_hands::xr_result_text(result)+
                               (suppressed?" suppressed="+std::to_string(suppressed):""));
             return false;
         }
@@ -129,9 +135,30 @@ class HandTracking {
             create.hand=h?XR_HAND_RIGHT_EXT:XR_HAND_LEFT_EXT;create.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
             if(optical)create.next=&source;
             const XrResult result=createTracker(session,&create,&trackers[h]);
-            if(XR_FAILED(result)){destroy_trackers();return result;}
+            if(XR_FAILED(result)){
+                events->write(gx_hands::LOG_WARNING,int(h),"HAND_TRACKER_CREATE_FAILED",
+                              std::string("data_source=")+(optical?"1 ":"0 ")+gx_hands::xr_result_text(result));
+                destroy_trackers();
+                return result;
+            }
+            events->write(gx_hands::LOG_DEBUG,int(h),"HAND_TRACKER_CREATED",std::string("data_source=")+(optical?"1":"0"));
         }
         return XR_SUCCESS;
+    }
+
+    template<class F> bool resolve(PFN_xrGetInstanceProcAddr get,XrInstance instance,const char* name,F& target,bool required){
+        PFN_xrVoidFunction raw=nullptr;
+        const XrResult result=get?get(instance,name,&raw):XR_ERROR_FUNCTION_UNSUPPORTED;
+        if(XR_SUCCEEDED(result)&&raw){target=reinterpret_cast<F>(raw);return true;}
+        target=nullptr;
+        events->write(required?gx_hands::LOG_ERROR:gx_hands::LOG_WARNING,-1,"HAND_FUNCTION_MISSING",
+                      std::string("name=")+name+" "+gx_hands::xr_result_text(XR_FAILED(result)?result:XR_ERROR_FUNCTION_UNSUPPORTED));
+        return false;
+    }
+
+    void unavailable(gx_hands::TrackerStatus status,gx_hands::LogLevel level,const std::string& details){
+        runtime.tracker=status;
+        events->write(level,-1,"HAND_TRACKING_UNAVAILABLE",details);
     }
 
     gx_hands::PoseOptions pose_options()const{
@@ -139,12 +166,11 @@ class HandTracking {
         return o;
     }
 
-    void log(const std::string& line){events->write(gx_hands::LOG_INFO,-1,line.c_str());}
-
     void start(){
         pipeline.set_log(*events);
         LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);qpcFrequency=frequency.QuadPart;
         settingsPath=hand_settings_path();
+        events->write(gx_hands::LOG_INFO,-1,"HAND_SETTINGS_FILE","path=\""+utf8(settingsPath)+"\"");
         hand_settings_stamp(settingsPath,settingsStamp);
         settingsCheckedTick=GetTickCount64();
         load_settings();
@@ -164,44 +190,82 @@ public:
 
     gx_hands::EventLog& event_log(){return *events;}
     const gx_hands::HandPipeline& state()const{return pipeline;}
+    const gx_hands::RuntimeStatus& runtime_status()const{return runtime;}
+
+    void set_runtime(const std::string& name,uint64_t version){
+        runtime.runtimeName=name;
+        runtime.runtimeVersion=version;
+    }
+
+    void session_state(XrSessionState state){
+        const XrSessionState before=XrSessionState(runtime.sessionState);
+        if(state==before)return;
+        runtime.sessionState=int(state);
+        events->write(gx_hands::LOG_INFO,-1,"SESSION_STATE",std::string("from=")+gx_hands::xr_session_state_name(before)+
+                      " to="+gx_hands::xr_session_state_name(state));
+        if(state==XR_SESSION_STATE_FOCUSED)events->write(gx_hands::LOG_INFO,-1,"SESSION_FOCUS","gained");
+        else if(before==XR_SESSION_STATE_FOCUSED)events->write(gx_hands::LOG_INFO,-1,"SESSION_FOCUS","lost hand input pauses");
+    }
 
     bool wanted()const{return settings.enabled;}
 
     void initialize(PFN_xrGetInstanceProcAddr get,XrInstance instance,XrSystemId system,XrSession s,
                     const HandExtensions& enabled,PFN_xrGetSystemProperties systemProperties){
         extensions=enabled;
+        runtime.trackingOffered=enabled.trackingOffered||enabled.tracking;
+        runtime.trackingEnabled=enabled.tracking;
+        runtime.dataSourceOffered=enabled.dataSourceOffered||enabled.dataSource;
+        runtime.dataSourceEnabled=enabled.dataSource;
         if(!extensions.tracking){
-            if(settings.enabled)log("HAND_TRACKING_UNAVAILABLE reason=extension");
+            unavailable(gx_hands::TRACKER_NO_EXTENSION,settings.enabled?gx_hands::LOG_WARNING:gx_hands::LOG_INFO,
+                        std::string("reason=extension offered=")+(runtime.trackingOffered?"1":"0"));
             return;
         }
         XrSystemHandTrackingPropertiesEXT handProperties{XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
         XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES};properties.next=&handProperties;
-        if(!systemProperties||XR_FAILED(systemProperties(instance,system,&properties))||!handProperties.supportsHandTracking){
-            log("HAND_TRACKING_UNAVAILABLE reason=system");return;
+        const XrResult propertiesResult=systemProperties?systemProperties(instance,system,&properties):XR_ERROR_FUNCTION_UNSUPPORTED;
+        if(XR_FAILED(propertiesResult)){
+            unavailable(gx_hands::TRACKER_NO_SYSTEM_SUPPORT,gx_hands::LOG_WARNING,"reason=system "+gx_hands::xr_result_text(propertiesResult));
+            return;
         }
-        const bool loaded=
-            XR_SUCCEEDED(get(instance,"xrCreateHandTrackerEXT",reinterpret_cast<PFN_xrVoidFunction*>(&createTracker)))&&createTracker&&
-            XR_SUCCEEDED(get(instance,"xrDestroyHandTrackerEXT",reinterpret_cast<PFN_xrVoidFunction*>(&destroyTracker)))&&destroyTracker&&
-            XR_SUCCEEDED(get(instance,"xrLocateHandJointsEXT",reinterpret_cast<PFN_xrVoidFunction*>(&locateJoints)))&&locateJoints&&
-            XR_SUCCEEDED(get(instance,"xrStringToPath",reinterpret_cast<PFN_xrVoidFunction*>(&stringToPath)))&&stringToPath;
-        if(!loaded){log("HAND_TRACKING_UNAVAILABLE reason=entry_points");return;}
-        if(XR_FAILED(get(instance,"xrGetCurrentInteractionProfile",reinterpret_cast<PFN_xrVoidFunction*>(&currentProfile))))currentProfile=nullptr;
+        runtime.systemSupports=handProperties.supportsHandTracking!=0;
+        events->write(gx_hands::LOG_INFO,-1,"HAND_TRACKING_SYSTEM",std::string("name=\"")+properties.systemName+"\" vendor="+
+                      std::to_string(properties.vendorId)+" supports_hand_tracking="+(runtime.systemSupports?"1":"0"));
+        if(!runtime.systemSupports){
+            unavailable(gx_hands::TRACKER_NO_SYSTEM_SUPPORT,gx_hands::LOG_WARNING,"reason=system supports_hand_tracking=0");
+            return;
+        }
+        const bool loaded=resolve(get,instance,"xrCreateHandTrackerEXT",createTracker,true)&&
+            resolve(get,instance,"xrDestroyHandTrackerEXT",destroyTracker,true)&&
+            resolve(get,instance,"xrLocateHandJointsEXT",locateJoints,true)&&
+            resolve(get,instance,"xrStringToPath",stringToPath,true);
+        if(!loaded){unavailable(gx_hands::TRACKER_ENTRY_POINTS,gx_hands::LOG_ERROR,"reason=entry_points");return;}
+        resolve(get,instance,"xrGetCurrentInteractionProfile",currentProfile,false);
         session=s;
         XrResult result=create_trackers(extensions.dataSource);
         if(XR_FAILED(result)&&extensions.dataSource){
-            log("HAND_TRACKING_DATA_SOURCE_REJECTED result="+std::to_string(int(result)));
+            events->write(gx_hands::LOG_WARNING,-1,"HAND_TRACKING_DATA_SOURCE_REJECTED",gx_hands::xr_result_text(result)+" retry=without_data_source");
             extensions.dataSource=false;
+            runtime.dataSourceEnabled=false;
             result=create_trackers(false);
         }
         if(XR_FAILED(result)){
-            log("HAND_TRACKING_UNAVAILABLE reason=tracker result="+std::to_string(int(result)));
-            close();return;
+            close();
+            runtime.trackerResult=int(result);
+            unavailable(gx_hands::TRACKER_CREATE_FAILED,gx_hands::LOG_ERROR,"reason=tracker "+gx_hands::xr_result_text(result));
+            return;
         }
         if(XR_FAILED(stringToPath(instance,"/user/hand/left",&handPaths[0]))||
            XR_FAILED(stringToPath(instance,"/user/hand/right",&handPaths[1]))||
-           XR_FAILED(stringToPath(instance,"/interaction_profiles/khr/simple_controller",&simpleProfile)))currentProfile=nullptr;
+           XR_FAILED(stringToPath(instance,"/interaction_profiles/khr/simple_controller",&simpleProfile))){
+            currentProfile=nullptr;
+            events->write(gx_hands::LOG_WARNING,-1,"HAND_PROFILE_PATHS_FAILED","simple_controller_detection=0");
+        }
         ready=true;profilesStale=true;
-        log(std::string("HAND_TRACKING_READY data_source=")+(extensions.dataSource?"1":"0")+" enabled="+(settings.enabled?"1":"0"));
+        runtime.tracker=gx_hands::TRACKER_READY;
+        runtime.trackerResult=0;
+        events->write(gx_hands::LOG_INFO,-1,"HAND_TRACKING_READY",std::string("data_source=")+(extensions.dataSource?"1":"0")+
+                      " enabled="+(settings.enabled?"1":"0"));
     }
 
     void profiles_changed(){profilesStale=true;}
@@ -253,7 +317,12 @@ public:
     }
 
     void close(){
+        const bool hadTrackers=trackers[0]||trackers[1];
         destroy_trackers();
+        if(hadTrackers){
+            events->write(gx_hands::LOG_INFO,-1,"HAND_TRACKERS_DESTROYED");
+            runtime.tracker=gx_hands::TRACKER_CLOSED;
+        }
         ready=false;session=XR_NULL_HANDLE;
         for(auto& f:gripFilters)f.reset();
         for(auto& f:aimFilters)f.reset();

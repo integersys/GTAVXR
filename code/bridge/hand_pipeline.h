@@ -18,6 +18,38 @@ struct FrameInput {
     bool simpleProfile[2]={false,false};
 };
 
+enum TrackerStatus {
+    TRACKER_NOT_STARTED,TRACKER_NO_EXTENSION,TRACKER_NO_SYSTEM_SUPPORT,TRACKER_ENTRY_POINTS,TRACKER_CREATE_FAILED,
+    TRACKER_READY,TRACKER_CLOSED
+};
+
+inline const char* tracker_status_name(TrackerStatus status){
+    switch(status){
+    case TRACKER_NOT_STARTED:return "not_started";
+    case TRACKER_NO_EXTENSION:return "extension_unavailable";
+    case TRACKER_NO_SYSTEM_SUPPORT:return "system_unsupported";
+    case TRACKER_ENTRY_POINTS:return "functions_missing";
+    case TRACKER_CREATE_FAILED:return "tracker_creation_failed";
+    case TRACKER_READY:return "ready";
+    case TRACKER_CLOSED:return "closed";
+    }
+    return "unknown";
+}
+
+struct RuntimeStatus {
+    std::string runtimeName;
+    uint64_t runtimeVersion=0;
+    bool trackingOffered=false;
+    bool trackingEnabled=false;
+    bool dataSourceOffered=false;
+    bool dataSourceEnabled=false;
+    bool systemSupports=false;
+    TrackerStatus tracker=TRACKER_NOT_STARTED;
+    int trackerResult=0;
+    int sessionState=0;
+    bool settingsPresent=false;
+};
+
 enum InputSource {SOURCE_NONE,SOURCE_HANDS,SOURCE_CONTROLLER};
 
 inline const char* source_name(InputSource source){

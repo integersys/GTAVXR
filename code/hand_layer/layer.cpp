@@ -2,7 +2,9 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_loader_negotiation.h>
 #include "../bridge/hand_tracking.h"
+#include "../bridge/hand_log_file.h"
 #include "layer_actions.h"
+#include <filesystem>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -34,6 +36,7 @@ struct NextApi {
     PFN_xrStringToPath stringToPath{};
     PFN_xrCreateReferenceSpace createReferenceSpace{};
     PFN_xrGetSystemProperties getSystemProperties{};
+    PFN_xrGetInstanceProperties getInstanceProperties{};
 };
 
 struct TrackedAction {
@@ -64,6 +67,10 @@ struct SessionState {
 struct InstanceState {
     XrInstance instance{};
     bool active=false;
+    bool logged=false;
+    unsigned sessions=0;
+    std::string runtimeName;
+    uint64_t runtimeVersion=0;
     NextApi next;
     native_xr::HandExtensions extensions;
     XrPath handPaths[2]{};
@@ -76,18 +83,40 @@ struct InstanceState {
 std::mutex lock;
 std::vector<std::unique_ptr<InstanceState>> instances;
 PFN_xrGetInstanceProcAddr lastNextGetProc{};
-HANDLE logFile=INVALID_HANDLE_VALUE;
+gx_hands::LogFile logFile;
+gx_hands::EventLog events;
+bool logOpened=false;
+std::mutex logOpenLock;
+uint32_t negotiatedInterface=0;
+XrVersion negotiatedApi=0;
 
-void write_log(const std::string& line){
-    const std::string text=line+"\r\n";
-    if(logFile==INVALID_HANDLE_VALUE){
-        const std::wstring settings=native_xr::hand_settings_path();
-        const size_t slash=settings.find_last_of(L"/\\");
-        const std::wstring folder=slash==std::wstring::npos?L"":settings.substr(0,slash+1);
-        logFile=CreateFileW((folder+L"gtavxr_hand_layer.log").c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-    }
-    if(logFile!=INVALID_HANDLE_VALUE){DWORD written=0;WriteFile(logFile,text.data(),DWORD(text.size()),&written,nullptr);}
-    else OutputDebugStringA(text.c_str());
+std::wstring layer_module_path(){
+    HMODULE self=nullptr;wchar_t module[MAX_PATH]={};
+    if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&layer_module_path),&self)&&GetModuleFileNameW(self,module,MAX_PATH)<MAX_PATH)
+        return module;
+    return std::wstring();
+}
+
+uint64_t log_limit(const gx_hands::Settings& settings){
+    return uint64_t(settings.logMaxKilobytes*1024);
+}
+
+void open_log(const gx_hands::Settings& settings){
+    std::lock_guard<std::mutex> guard(logOpenLock);
+    events.set_level(settings.logLevel);
+    if(logOpened){logFile.set_limit(log_limit(settings));return;}
+    logOpened=true;
+    const std::filesystem::path path=std::filesystem::path(native_xr::hand_settings_folder())/L"gtavxr_hand_layer.log";
+    const bool opened=logFile.open(path,log_limit(settings));
+    events.set_sink([opened](gx_hands::LogLevel level,const std::string& line){
+        logFile.append(level,line);
+        if(!opened&&level<=gx_hands::LOG_WARNING)OutputDebugStringA((line+"\n").c_str());
+    });
+    events.write(gx_hands::LOG_INFO,-1,"LAYER_LOADED",std::string("name=")+kLayerName+" interface="+std::to_string(negotiatedInterface)+
+                 " api="+gx_hands::xr_version_text(negotiatedApi)+" module=\""+native_xr::utf8(layer_module_path())+"\" log=\""+
+                 native_xr::utf8(path.wstring())+"\" level="+gx_hands::level_name(settings.logLevel)+
+                 " max_kb="+std::to_string(uint64_t(settings.logMaxKilobytes)));
 }
 
 InstanceState* find_instance(XrInstance instance){
@@ -117,7 +146,12 @@ bool hand_of(const InstanceState& i,XrPath path,unsigned& hand){
 
 template<class F> bool load(PFN_xrGetInstanceProcAddr getProc,XrInstance instance,const char* name,F& target){
     PFN_xrVoidFunction raw=nullptr;
-    if(XR_FAILED(getProc(instance,name,&raw))||!raw)return false;
+    const XrResult result=getProc(instance,name,&raw);
+    if(XR_FAILED(result)||!raw){
+        if(instance)events.write(gx_hands::LOG_ERROR,-1,"LAYER_FUNCTION_MISSING",std::string("name=")+name+" "+
+                                 gx_hands::xr_result_text(XR_FAILED(result)?result:XR_ERROR_FUNCTION_UNSUPPORTED));
+        return false;
+    }
     target=reinterpret_cast<F>(raw);
     return true;
 }
@@ -150,9 +184,56 @@ bool requested(const XrInstanceCreateInfo& info,const char* extension){
     return false;
 }
 
-bool eligible(const XrInstanceCreateInfo& info){
-    return !std::strcmp(info.applicationInfo.applicationName,kApplicationName)&&
-        !requested(info,XR_EXT_HAND_TRACKING_EXTENSION_NAME)&&native_xr::hand_tracking_requested();
+bool target_application(const XrInstanceCreateInfo& info){
+    return !std::strcmp(info.applicationInfo.applicationName,kApplicationName);
+}
+
+const char* bypass_reason(const XrInstanceCreateInfo& info,bool settingsPresent,const gx_hands::Settings& settings){
+    if(requested(info,XR_EXT_HAND_TRACKING_EXTENSION_NAME))return "application_uses_hand_tracking";
+    if(!settingsPresent)return "settings_missing";
+    if(!settings.enabled)return "settings_disabled";
+    return nullptr;
+}
+
+std::string name_list(const std::vector<const char*>& names){
+    std::string text;
+    for(const char* n:names){if(!text.empty())text+=',';text+=n?n:"";}
+    return text.empty()?"none":text;
+}
+
+void log_instance_request(const XrInstanceCreateInfo& info){
+    const XrApplicationInfo& app=info.applicationInfo;
+    std::vector<const char*> names(info.enabledExtensionNames,info.enabledExtensionNames+info.enabledExtensionCount);
+    events.write(gx_hands::LOG_INFO,-1,"INSTANCE_REQUEST",std::string("app=\"")+app.applicationName+"\" app_version="+
+                 std::to_string(app.applicationVersion)+" engine=\""+app.engineName+"\" api="+gx_hands::xr_version_text(app.apiVersion)+
+                 " extensions="+name_list(names));
+}
+
+void log_runtime_extensions(const std::vector<XrExtensionProperties>& available,XrResult result){
+    if(XR_FAILED(result)){
+        events.write(gx_hands::LOG_WARNING,-1,"RUNTIME_EXTENSIONS_FAILED",gx_hands::xr_result_text(result));
+        return;
+    }
+    const bool tracking=native_xr::runtime_has_extension(available,XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    const bool source=native_xr::runtime_has_extension(available,XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
+    events.write(tracking?gx_hands::LOG_INFO:gx_hands::LOG_WARNING,-1,"RUNTIME_EXTENSIONS",
+                 "count="+std::to_string(available.size())+" "+XR_EXT_HAND_TRACKING_EXTENSION_NAME+"="+(tracking?"1":"0")+" "+
+                 XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME+"="+(source?"1":"0"));
+    events.write(gx_hands::LOG_DEBUG,-1,"RUNTIME_EXTENSION_LIST",native_xr::extension_list(available));
+}
+
+void log_runtime(InstanceState& i){
+    if(!i.next.getInstanceProperties)return;
+    XrInstanceProperties properties{XR_TYPE_INSTANCE_PROPERTIES};
+    const XrResult result=i.next.getInstanceProperties(i.instance,&properties);
+    if(XR_FAILED(result)){
+        events.write(gx_hands::LOG_WARNING,-1,"RUNTIME_PROPERTIES_FAILED",gx_hands::xr_result_text(result));
+        return;
+    }
+    i.runtimeName=properties.runtimeName;
+    i.runtimeVersion=properties.runtimeVersion;
+    events.write(gx_hands::LOG_INFO,-1,"RUNTIME",std::string("name=\"")+properties.runtimeName+"\" version="+
+                 gx_hands::xr_version_text(properties.runtimeVersion));
 }
 
 void read_controller(InstanceState& i,SessionState& s,GxInput& in){
@@ -199,13 +280,22 @@ void update_hands(InstanceState& i,SessionState& s,bool synced){
     s.syncTime=time;
 }
 
-void create_session_spaces(InstanceState& i,SessionState& s){
+XrSpace create_reference_space(InstanceState& i,SessionState& s,XrReferenceSpaceType type,const char* name){
     XrReferenceSpaceCreateInfo create{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     create.poseInReferenceSpace.orientation.w=1;
-    create.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
-    if(XR_FAILED(i.next.createReferenceSpace(s.session,&create,&s.local)))s.local=XR_NULL_HANDLE;
-    create.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_VIEW;
-    if(XR_FAILED(i.next.createReferenceSpace(s.session,&create,&s.view)))s.view=XR_NULL_HANDLE;
+    create.referenceSpaceType=type;
+    XrSpace space=XR_NULL_HANDLE;
+    const XrResult result=i.next.createReferenceSpace(s.session,&create,&space);
+    if(XR_FAILED(result)){
+        events.write(gx_hands::LOG_ERROR,-1,"REFERENCE_SPACE_FAILED",std::string("type=")+name+" "+gx_hands::xr_result_text(result));
+        return XR_NULL_HANDLE;
+    }
+    return space;
+}
+
+void create_session_spaces(InstanceState& i,SessionState& s){
+    s.local=create_reference_space(i,s,XR_REFERENCE_SPACE_TYPE_LOCAL,"local");
+    s.view=create_reference_space(i,s,XR_REFERENCE_SPACE_TYPE_VIEW,"view");
 }
 
 void close_session(InstanceState& i){
@@ -216,6 +306,8 @@ void close_session(InstanceState& i){
     if(s.local)i.next.destroySpace(s.local);
     i.session.reset();
     i.spaces.clear();
+    events.write(gx_hands::LOG_INFO,-1,"SESSION_DESTROYED");
+    logFile.flush();
 }
 
 XrResult XRAPI_CALL layer_destroy_instance(XrInstance instance){
@@ -227,6 +319,7 @@ XrResult XRAPI_CALL layer_destroy_instance(XrInstance instance){
         next=i->next.destroyInstance;
         if(!next&&!load(i->next.getProc,instance,"xrDestroyInstance",next))return XR_ERROR_HANDLE_INVALID;
         close_session(*i);
+        if(i->logged){events.write(gx_hands::LOG_INFO,-1,"INSTANCE_DESTROYED");logFile.flush();}
         for(auto it=instances.begin();it!=instances.end();++it)if(it->get()==i){instances.erase(it);break;}
     }
     return next(instance);
@@ -237,10 +330,22 @@ XrResult XRAPI_CALL layer_create_session(XrInstance instance,const XrSessionCrea
     InstanceState* i=find_instance(instance);
     if(!i)return XR_ERROR_HANDLE_INVALID;
     const XrResult result=i->next.createSession(instance,info,session);
-    if(XR_FAILED(result)||!info||i->session)return result;
+    if(XR_FAILED(result)){
+        events.write(gx_hands::LOG_ERROR,-1,"SESSION_CREATE_FAILED",gx_hands::xr_result_text(result));
+        return result;
+    }
+    if(!info)return result;
+    if(i->session){
+        events.write(gx_hands::LOG_WARNING,-1,"SESSION_IGNORED","reason=second_session_while_first_is_open");
+        return result;
+    }
+    ++i->sessions;
+    events.write(gx_hands::LOG_INFO,-1,i->sessions>1?"SESSION_RECREATED":"SESSION_CREATED",
+                 "count="+std::to_string(i->sessions)+" "+gx_hands::xr_result_text(result));
     auto state=std::make_unique<SessionState>();
     state->session=*session;
-    state->hands.configure(&write_log);
+    state->hands.configure(events);
+    state->hands.set_runtime(i->runtimeName,i->runtimeVersion);
     state->hands.initialize(i->next.getProc,instance,info->systemId,*session,i->extensions,i->next.getSystemProperties);
     create_session_spaces(*i,*state);
     i->session=std::move(state);
@@ -287,6 +392,7 @@ XrResult XRAPI_CALL layer_sync_actions(XrSession session,const XrActionsSyncInfo
     const XrResult result=i->next.syncActions(session,info);
     if(XR_FAILED(result))return result;
     update_hands(*i,*s,result==XR_SUCCESS);
+    logFile.tick();
     return result;
 }
 
@@ -439,7 +545,11 @@ XrResult XRAPI_CALL layer_poll_event(XrInstance instance,XrEventDataBuffer* even
     if(result!=XR_SUCCESS||!event||!i->session)return result;
     if(event->type==XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED){
         const auto& changed=*reinterpret_cast<const XrEventDataSessionStateChanged*>(event);
-        if(changed.session==i->session->session)i->session->state=changed.state;
+        if(changed.session==i->session->session){
+            i->session->state=changed.state;
+            i->session->hands.session_state(changed.state);
+            if(changed.state==XR_SESSION_STATE_STOPPING||changed.state==XR_SESSION_STATE_EXITING)logFile.flush();
+        }
     }
     if(event->type==XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED)i->session->hands.profiles_changed();
     return result;
@@ -513,26 +623,53 @@ XrResult XRAPI_CALL layer_create_instance(const XrInstanceCreateInfo* info,const
     std::vector<const char*> original(info->enabledExtensionNames,info->enabledExtensionNames+info->enabledExtensionCount);
     std::vector<const char*> names=original;
     native_xr::HandExtensions extensions;
-    const bool wanted=eligible(*info);
-    if(wanted){
+    const bool target=target_application(*info);
+    bool wanted=false;
+    if(target){
+        gx_hands::Settings settings;gx_hands::ParseReport report;
+        const bool present=native_xr::read_hand_settings(native_xr::hand_settings_path(),settings,report);
+        if(!present)settings=gx_hands::Settings();
+        open_log(settings);
+        log_instance_request(*info);
         PFN_xrEnumerateInstanceExtensionProperties enumerate=nullptr;
         load(nextGetProc,XR_NULL_HANDLE,"xrEnumerateInstanceExtensionProperties",enumerate);
-        extensions=native_xr::choose_hand_extensions(enumerate,true,names);
+        XrResult enumerateResult=XR_SUCCESS;
+        const std::vector<XrExtensionProperties> available=native_xr::offered_extensions(enumerate,&enumerateResult);
+        log_runtime_extensions(available,enumerateResult);
+        const char* reason=bypass_reason(*info,present,settings);
+        wanted=reason==nullptr;
+        extensions=native_xr::choose_hand_extensions(available,wanted,names);
+        if(wanted&&!extensions.tracking)reason="runtime_has_no_hand_tracking";
+        if(reason)events.write(gx_hands::LOG_WARNING,-1,"LAYER_BYPASS",std::string("reason=")+reason);
+        else events.write(gx_hands::LOG_INFO,-1,"LAYER_ENABLES_EXTENSIONS",name_list(names));
     }
     XrResult result=create_next(info,layerInfo,names,instance);
+    if(target&&XR_FAILED(result))
+        events.write(extensions.tracking?gx_hands::LOG_WARNING:gx_hands::LOG_ERROR,-1,"INSTANCE_CREATE_FAILED",
+                     gx_hands::xr_result_text(result)+(extensions.tracking?" retry=without_hand_tracking":""));
     if(XR_FAILED(result)&&extensions.tracking){
         extensions=native_xr::HandExtensions();
         result=create_next(info,layerInfo,original,instance);
+        if(XR_FAILED(result))events.write(gx_hands::LOG_ERROR,-1,"INSTANCE_CREATE_FAILED",gx_hands::xr_result_text(result));
+        else events.write(gx_hands::LOG_WARNING,-1,"LAYER_BYPASS","reason=runtime_rejected_hand_tracking");
     }
     if(XR_FAILED(result))return result;
     auto state=std::make_unique<InstanceState>();
     state->instance=*instance;
     state->next.getProc=nextGetProc;
     state->extensions=extensions;
+    state->logged=target;
+    if(target){
+        events.write(gx_hands::LOG_INFO,-1,"INSTANCE_CREATED",gx_hands::xr_result_text(result));
+        load(nextGetProc,*instance,"xrGetInstanceProperties",state->next.getInstanceProperties);
+        log_runtime(*state);
+    }
     state->active=extensions.tracking&&load_next(*state)&&
         XR_SUCCEEDED(state->next.stringToPath(*instance,"/user/hand/left",&state->handPaths[0]))&&
         XR_SUCCEEDED(state->next.stringToPath(*instance,"/user/hand/right",&state->handPaths[1]));
-    if(wanted)write_log(std::string("LAYER_INSTANCE active=")+(state->active?"1":"0")+" data_source="+(extensions.dataSource?"1":"0"));
+    if(wanted)events.write(state->active?gx_hands::LOG_INFO:gx_hands::LOG_ERROR,-1,"LAYER_INSTANCE",
+                           std::string("active=")+(state->active?"1":"0")+" data_source="+(extensions.dataSource?"1":"0"));
+    if(target)logFile.flush();
     std::lock_guard<std::mutex> guard(lock);
     lastNextGetProc=nextGetProc;
     for(auto it=instances.begin();it!=instances.end();)if((*it)->instance==*instance)it=instances.erase(it);else ++it;
@@ -554,6 +691,8 @@ extern "C" __declspec(dllexport) XrResult XRAPI_CALL xrNegotiateLoaderApiLayerIn
         return XR_ERROR_INITIALIZATION_FAILED;
     request->layerInterfaceVersion=XR_CURRENT_LOADER_API_LAYER_VERSION;
     request->layerApiVersion=loaderInfo->maxApiVersion<XR_CURRENT_API_VERSION?loaderInfo->maxApiVersion:XR_CURRENT_API_VERSION;
+    negotiatedInterface=request->layerInterfaceVersion;
+    negotiatedApi=request->layerApiVersion;
     request->getInstanceProcAddr=&layer_get_instance_proc_addr;
     request->createApiLayerInstance=&layer_create_instance;
     return XR_SUCCESS;

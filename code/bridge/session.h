@@ -274,6 +274,7 @@ struct Session {
         LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);timingFrequency=frequency.QuadPart;
         XrInstanceProperties properties{XR_TYPE_INSTANCE_PROPERTIES};check(api.GetInstanceProperties(instance,&properties),"InstanceProperties");
         steamVrInput=steamvr_runtime(properties.runtimeName);
+        handTracking.set_runtime(properties.runtimeName,properties.runtimeVersion);
         log("INITIALIZED width="+std::to_string(w)+" height="+std::to_string(h)+" format="+std::to_string(selected_format)+(swapRgba?" swap=rgba":"")+" qpc_frequency="+std::to_string(frequency.QuadPart)+" runtime="+properties.runtimeName+" runtime_version="+std::to_string(properties.runtimeVersion));
         health("initialize_after");
     }
@@ -290,7 +291,7 @@ struct Session {
             if(event.type==XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED){handTracking.profiles_changed();continue;}
             if(event.type!=XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)continue;
             auto&s=*reinterpret_cast<XrEventDataSessionStateChanged*>(&event);demand(s.session==session,"XR_EVENT_SESSION");state=s.state;
-            log("STATE value="+std::to_string(state));
+            log("STATE value="+std::to_string(state));handTracking.session_state(state);
             if(state==XR_SESSION_STATE_READY||state==XR_SESSION_STATE_STOPPING){pauseAnchor.reset();theatreAnchor.reset();}
             if(state==XR_SESSION_STATE_READY&&!running){XrSessionBeginInfo b{XR_TYPE_SESSION_BEGIN_INFO};b.primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;check(api.BeginSession(session,&b),"BeginSession");running=true;}
             if(state==XR_SESSION_STATE_STOPPING&&running){demand(!begun,"XR_STOP_WITH_OPEN_FRAME");check(api.EndSession(session),"EndSession");running=false;}

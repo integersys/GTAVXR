@@ -11,7 +11,19 @@ namespace native_xr {
 struct HandExtensions {
     bool tracking=false;
     bool dataSource=false;
+    bool trackingOffered=false;
+    bool dataSourceOffered=false;
+    uint32_t offeredCount=0;
 };
+
+inline std::string utf8(const std::wstring& text){
+    if(text.empty())return std::string();
+    const int size=WideCharToMultiByte(CP_UTF8,0,text.c_str(),int(text.size()),nullptr,0,nullptr,nullptr);
+    if(size<=0)return std::string();
+    std::string out(size_t(size),'\0');
+    WideCharToMultiByte(CP_UTF8,0,text.c_str(),int(text.size()),out.data(),size,nullptr,nullptr);
+    return out;
+}
 
 inline std::wstring hand_settings_path(){
     wchar_t settings[MAX_PATH]={};
@@ -53,28 +65,57 @@ inline bool runtime_has_extension(const std::vector<XrExtensionProperties>& avai
     return false;
 }
 
-inline HandExtensions choose_hand_extensions(PFN_xrEnumerateInstanceExtensionProperties enumerate,bool wanted,
+inline std::vector<XrExtensionProperties> offered_extensions(PFN_xrEnumerateInstanceExtensionProperties enumerate,XrResult* failure=nullptr){
+    std::vector<XrExtensionProperties> available;
+    uint32_t count=0;
+    XrResult result=enumerate?enumerate(nullptr,0,&count,nullptr):XR_ERROR_FUNCTION_UNSUPPORTED;
+    if(XR_SUCCEEDED(result)&&count&&count<=1024){
+        available.assign(count,{XR_TYPE_EXTENSION_PROPERTIES});
+        result=enumerate(nullptr,count,&count,available.data());
+        if(XR_SUCCEEDED(result))available.resize(count);
+        else available.clear();
+    }
+    if(failure)*failure=result;
+    return available;
+}
+
+inline std::string extension_list(const std::vector<XrExtensionProperties>& available){
+    std::string text;
+    for(const auto& e:available){if(!text.empty())text+=',';text+=e.extensionName;}
+    return text;
+}
+
+inline HandExtensions choose_hand_extensions(const std::vector<XrExtensionProperties>& available,bool wanted,
                                              std::vector<const char*>& names){
     HandExtensions chosen;
-    if(!wanted||!enumerate)return chosen;
-    uint32_t count=0;
-    if(XR_FAILED(enumerate(nullptr,0,&count,nullptr))||!count||count>1024)return chosen;
-    std::vector<XrExtensionProperties> available(count,{XR_TYPE_EXTENSION_PROPERTIES});
-    if(XR_FAILED(enumerate(nullptr,count,&count,available.data())))return chosen;
-    available.resize(count);
-    if(!runtime_has_extension(available,XR_EXT_HAND_TRACKING_EXTENSION_NAME))return chosen;
+    chosen.offeredCount=uint32_t(available.size());
+    chosen.trackingOffered=runtime_has_extension(available,XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    chosen.dataSourceOffered=runtime_has_extension(available,XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
+    if(!wanted||!chosen.trackingOffered)return chosen;
     chosen.tracking=true;
     names.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
-    if(runtime_has_extension(available,XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME)){
+    if(chosen.dataSourceOffered){
         chosen.dataSource=true;
         names.push_back(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
     }
     return chosen;
 }
 
+inline HandExtensions choose_hand_extensions(PFN_xrEnumerateInstanceExtensionProperties enumerate,bool wanted,
+                                             std::vector<const char*>& names){
+    if(!wanted||!enumerate)return HandExtensions();
+    return choose_hand_extensions(offered_extensions(enumerate),wanted,names);
+}
+
 inline bool hand_tracking_requested(){
     gx_hands::Settings settings;gx_hands::ParseReport report;
     return read_hand_settings(hand_settings_path(),settings,report)&&settings.enabled;
+}
+
+inline std::wstring hand_settings_folder(){
+    const std::wstring settings=hand_settings_path();
+    const size_t slash=settings.find_last_of(L"/\\");
+    return slash==std::wstring::npos?std::wstring():settings.substr(0,slash+1);
 }
 
 }
