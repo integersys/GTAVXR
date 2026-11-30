@@ -1,13 +1,13 @@
 #include <windows.h>
 #include "../hand_tracking.h"
-#include "synthetic_hand.h"
+#include "../hand_synthetic.h"
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
 
-using namespace gx_hands_test;
+using namespace gx_synthetic;
 
 namespace {
 

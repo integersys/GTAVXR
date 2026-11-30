@@ -1,4 +1,4 @@
-#include "synthetic_hand.h"
+#include "../hand_synthetic.h"
 #include "../hand_settings.h"
 #include "../hand_filter.h"
 #include "../hand_gestures.h"
@@ -13,7 +13,7 @@
 #include <vector>
 
 using namespace gx_hands;
-using namespace gx_hands_test;
+using namespace gx_synthetic;
 
 namespace {
 

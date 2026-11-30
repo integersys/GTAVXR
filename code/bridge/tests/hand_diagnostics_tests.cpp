@@ -1,4 +1,4 @@
-#include "synthetic_hand.h"
+#include "../hand_synthetic.h"
 #include "../hand_diagnostics.h"
 #include <chrono>
 #include <cstdio>
@@ -7,7 +7,7 @@
 #include <vector>
 
 using namespace gx_hands;
-using namespace gx_hands_test;
+using namespace gx_synthetic;
 
 namespace {
 

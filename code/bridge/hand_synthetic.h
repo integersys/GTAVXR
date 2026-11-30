@@ -1,7 +1,7 @@
 #pragma once
-#include "../hand_pose.h"
+#include "hand_pose.h"
 
-namespace gx_hands_test {
+namespace gx_synthetic {
 
 using namespace gx_hands;
 
