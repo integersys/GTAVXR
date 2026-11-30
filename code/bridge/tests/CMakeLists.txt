@@ -14,6 +14,17 @@ endif()
 
 add_test(NAME gtavxr_hand_tracking_tests COMMAND gtavxr_hand_tracking_tests)
 
+find_package(Threads REQUIRED)
+add_executable(gtavxr_hand_log_tests hand_log_tests.cpp)
+target_compile_features(gtavxr_hand_log_tests PRIVATE cxx_std_20)
+target_link_libraries(gtavxr_hand_log_tests PRIVATE Threads::Threads)
+if(MSVC)
+    target_compile_options(gtavxr_hand_log_tests PRIVATE /utf-8 /W4 /EHsc)
+else()
+    target_compile_options(gtavxr_hand_log_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME gtavxr_hand_log_tests COMMAND gtavxr_hand_log_tests)
+
 if(WIN32)
     find_path(OPENXR_INCLUDE_DIR NAMES openxr/openxr.h REQUIRED)
     add_executable(gtavxr_hand_runtime_tests hand_runtime_tests.cpp)

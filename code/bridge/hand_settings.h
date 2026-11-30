@@ -1,4 +1,5 @@
 #pragma once
+#include "hand_log.h"
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -38,6 +39,9 @@ struct Settings {
     double debounceSeconds=.03;
     double posePitchDegrees=0;
     double poseForwardMeters=0;
+    LogLevel logLevel=LOG_INFO;
+    double logMaxKilobytes=4096;
+    bool diagnostics=true;
 };
 
 struct ParseReport {
@@ -81,6 +85,10 @@ inline bool parse_axis(const std::string& text,bool& vertical) {
     return false;
 }
 
+inline bool parse_log_level(const std::string& text,LogLevel& level) {
+    return parse_level(lowered(text),level);
+}
+
 inline bool assign_bounded(const std::string& text,double scale,double low,double high,double& target) {
     double value=0;
     if(!parse_number(text,value))return false;
@@ -120,6 +128,9 @@ inline bool apply_setting(Settings& s,const std::string& key,const std::string& 
     if(key=="debounce_ms")return assign_bounded(value,.001,0,200,s.debounceSeconds);
     if(key=="pose_pitch_degrees")return assign_bounded(value,1,-90,90,s.posePitchDegrees);
     if(key=="pose_forward_mm")return assign_bounded(value,.001,-100,100,s.poseForwardMeters);
+    if(key=="log_level")return parse_log_level(value,s.logLevel);
+    if(key=="log_max_kb")return assign_bounded(value,1,64,65536,s.logMaxKilobytes);
+    if(key=="diagnostics")return parse_switch(value,s.diagnostics);
     return false;
 }
 

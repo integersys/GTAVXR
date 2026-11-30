@@ -132,7 +132,7 @@ void test_settings_template_matches_defaults(){
     Settings parsed;
     const ParseReport report=parse_settings(text.str(),parsed);
     CHECK(report.rejected==0);
-    CHECK(report.accepted==30);
+    CHECK(report.accepted==33);
     Settings expected;expected.enabled=true;
     CHECK(parsed.enabled);
     const double pairs[][2]={
@@ -147,10 +147,12 @@ void test_settings_template_matches_defaults(){
         {parsed.dualClickWindowSeconds,expected.dualClickWindowSeconds},{parsed.dualClickHoldSeconds,expected.dualClickHoldSeconds},{parsed.menuHoldSeconds,expected.menuHoldSeconds},
         {parsed.palmFacing,expected.palmFacing},{parsed.trackingGraceSeconds,expected.trackingGraceSeconds},
         {parsed.releaseSeconds,expected.releaseSeconds},{parsed.debounceSeconds,expected.debounceSeconds},
-        {parsed.posePitchDegrees,expected.posePitchDegrees},{parsed.poseForwardMeters,expected.poseForwardMeters}};
+        {parsed.posePitchDegrees,expected.posePitchDegrees},{parsed.poseForwardMeters,expected.poseForwardMeters},
+        {parsed.logMaxKilobytes,expected.logMaxKilobytes}};
     for(const auto& p:pairs)CHECK(near(p[0],p[1],1e-9));
     CHECK(parsed.indexPullTrigger==expected.indexPullTrigger&&parsed.shoulderWheel==expected.shoulderWheel);
     CHECK(parsed.leftStickVertical==expected.leftStickVertical&&parsed.rightStickVertical==expected.rightStickVertical);
+    CHECK(parsed.logLevel==expected.logLevel&&parsed.diagnostics==expected.diagnostics);
 }
 
 void test_curl_and_pinch_metrics(){
