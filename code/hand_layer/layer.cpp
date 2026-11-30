@@ -81,10 +81,11 @@ struct InstanceState {
 };
 
 std::mutex lock;
-std::vector<std::unique_ptr<InstanceState>> instances;
+std::vector<std::unique_ptr<InstanceState>>& instances=*new std::vector<std::unique_ptr<InstanceState>>();
 PFN_xrGetInstanceProcAddr lastNextGetProc{};
-gx_hands::LogFile logFile;
-gx_hands::EventLog events;
+gx_hands::LogFile& logFile=*new gx_hands::LogFile();
+gx_hands::EventLog& events=*new gx_hands::EventLog();
+const wchar_t kLogStartedVariable[]=L"GTAVXR_HAND_LAYER_LOG_STARTED";
 bool logOpened=false;
 std::mutex logOpenLock;
 uint32_t negotiatedInterface=0;
@@ -98,6 +99,13 @@ std::wstring layer_module_path(){
     return std::wstring();
 }
 
+void close_log(){
+    std::lock_guard<std::mutex> guard(logOpenLock);
+    if(!logOpened)return;
+    logOpened=false;
+    logFile.close();
+}
+
 uint64_t log_limit(const gx_hands::Settings& settings){
     return uint64_t(settings.logMaxKilobytes*1024);
 }
@@ -108,7 +116,10 @@ void open_log(const gx_hands::Settings& settings){
     if(logOpened){logFile.set_limit(log_limit(settings));return;}
     logOpened=true;
     const std::filesystem::path path=std::filesystem::path(native_xr::hand_settings_folder())/L"gtavxr_hand_layer.log";
-    const bool opened=logFile.open(path,log_limit(settings));
+    const bool continuing=GetEnvironmentVariableW(kLogStartedVariable,nullptr,0)>0;
+    const bool opened=logFile.open(path,log_limit(settings),continuing);
+    logFile.set_deferred(true);
+    SetEnvironmentVariableW(kLogStartedVariable,L"1");
     events.set_sink([opened](gx_hands::LogLevel level,const std::string& line){
         logFile.append(level,line);
         if(!opened&&level<=gx_hands::LOG_WARNING)OutputDebugStringA((line+"\n").c_str());
@@ -321,6 +332,9 @@ XrResult XRAPI_CALL layer_destroy_instance(XrInstance instance){
         close_session(*i);
         if(i->logged){events.write(gx_hands::LOG_INFO,-1,"INSTANCE_DESTROYED");logFile.flush();}
         for(auto it=instances.begin();it!=instances.end();++it)if(it->get()==i){instances.erase(it);break;}
+        bool anyLogged=false;
+        for(const auto& remaining:instances)anyLogged|=remaining->logged;
+        if(!anyLogged)close_log();
     }
     return next(instance);
 }
@@ -386,13 +400,16 @@ XrResult XRAPI_CALL layer_create_action(XrActionSet set,const XrActionCreateInfo
 }
 
 XrResult XRAPI_CALL layer_sync_actions(XrSession session,const XrActionsSyncInfo* info){
-    std::lock_guard<std::mutex> guard(lock);
-    SessionState* s=nullptr;
-    InstanceState* i=find_session(session,s);
-    if(!i)return XR_ERROR_HANDLE_INVALID;
-    const XrResult result=i->next.syncActions(session,info);
-    if(XR_FAILED(result))return result;
-    update_hands(*i,*s,result==XR_SUCCESS);
+    XrResult result=XR_SUCCESS;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        SessionState* s=nullptr;
+        InstanceState* i=find_session(session,s);
+        if(!i)return XR_ERROR_HANDLE_INVALID;
+        result=i->next.syncActions(session,info);
+        if(XR_FAILED(result))return result;
+        update_hands(*i,*s,result==XR_SUCCESS);
+    }
     logFile.tick();
     return result;
 }

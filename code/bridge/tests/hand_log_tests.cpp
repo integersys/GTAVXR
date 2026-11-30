@@ -166,6 +166,37 @@ void test_file_flushes_warnings_at_once_and_buffers_info(){
     std::error_code ignored;std::filesystem::remove_all(folder,ignored);
 }
 
+void test_deferred_file_writes_only_on_tick(){
+    const auto folder=scratch_folder("deferred");
+    const auto path=folder/"hands.log";
+    LogFile file;file.open(path,1u<<20);
+    file.set_deferred(true);
+    file.append(LOG_ERROR,"an error");
+    CHECK(read_text(path).empty());
+    file.tick();
+    CHECK(read_text(path)=="an error\r\n");
+    file.append(LOG_INFO,"info");
+    file.tick();
+    CHECK(read_text(path)=="an error\r\n");
+    file.flush();
+    CHECK(read_text(path)=="an error\r\ninfo\r\n");
+    file.close();
+    std::error_code ignored;std::filesystem::remove_all(folder,ignored);
+}
+
+void test_append_keeps_the_current_file(){
+    const auto folder=scratch_folder("append");
+    const auto path=folder/"hands.log";
+    {LogFile file;file.open(path,1u<<20);file.append(LOG_ERROR,"first instance");}
+    LogFile file;file.open(path,1u<<20,true);
+    file.append(LOG_ERROR,"second instance");
+    CHECK(read_text(path)=="first instance\r\nsecond instance\r\n");
+    CHECK(!std::filesystem::exists(LogFile::previous_path_for(path)));
+    CHECK(file.current_size()==read_text(path).size());
+    file.close();
+    std::error_code ignored;std::filesystem::remove_all(folder,ignored);
+}
+
 void test_file_keeps_previous_session(){
     const auto folder=scratch_folder("previous");
     const auto path=folder/"hands.log";
@@ -265,6 +296,8 @@ int main(){
     test_throttle_limits_repeats_and_reports_count();
     test_file_flushes_warnings_at_once_and_buffers_info();
     test_file_keeps_previous_session();
+    test_deferred_file_writes_only_on_tick();
+    test_append_keeps_the_current_file();
     test_file_size_is_bounded();
     test_file_tick_flushes_old_lines();
     test_file_is_thread_safe();

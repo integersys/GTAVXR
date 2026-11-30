@@ -523,6 +523,19 @@ void test_other_applications_write_nothing(){
     CHECK(read_log()==before);
 }
 
+void test_log_continues_and_closes_between_instances(){
+    reset_runtime();write_settings("enabled=1\n");
+    const std::string before=read_log();
+    {Game game;}
+    const std::string after=read_log();
+    CHECK(after.size()>before.size()&&after.compare(0,before.size(),before)==0);
+    const std::wstring moved=logFile()+L".moved";
+    CHECK(MoveFileExW(logFile().c_str(),moved.c_str(),MOVEFILE_REPLACE_EXISTING)!=0);
+    MoveFileExW(moved.c_str(),logFile().c_str(),MOVEFILE_REPLACE_EXISTING);
+    {Game game;}
+    CHECK(read_log().compare(0,after.size(),after)==0);
+}
+
 void test_error_level_keeps_log_quiet(){
     reset_runtime();write_settings("enabled=1\nlog_level=error\n");
     const size_t start=read_log().size();
@@ -575,6 +588,7 @@ int main(){
         {"log_follows_startup_and_session",test_log_follows_startup_and_session},
         {"log_names_bypass_reasons",test_log_names_bypass_reasons},
         {"other_applications_write_nothing",test_other_applications_write_nothing},
+        {"log_continues_and_closes_between_instances",test_log_continues_and_closes_between_instances},
         {"error_level_keeps_log_quiet",test_error_level_keeps_log_quiet},
     };
     for(const auto& t:tests){

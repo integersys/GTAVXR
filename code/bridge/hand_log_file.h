@@ -20,6 +20,8 @@ class LogFile {
     uint64_t rotations=0;
     uint64_t dropped=0;
     bool opened=false;
+    bool deferred=false;
+    bool urgent=false;
 
     static constexpr size_t kFlushBytes=16384;
     static constexpr size_t kBufferLimit=262144;
@@ -57,6 +59,7 @@ class LogFile {
 
     void flush_locked(){
         lastFlush=monotonic_seconds();
+        urgent=false;
         if(buffer.empty())return;
         if(!file){dropped+=buffer.size();buffer.clear();return;}
         if(size+buffer.size()>maxBytes&&size>0)rotate_locked();
@@ -80,18 +83,29 @@ public:
         return previous;
     }
 
-    bool open(const std::filesystem::path& target,uint64_t limitBytes){
+    bool open(const std::filesystem::path& target,uint64_t limitBytes,bool append=false){
         std::lock_guard<std::mutex> guard(mutex);
         if(file){std::fclose(file);file=nullptr;}
         path=target;
         previousPath=previous_path_for(target);
         maxBytes=limitBytes<4096?4096:limitBytes;
         std::error_code ignored;
-        if(std::filesystem::exists(path,ignored))move_to_previous();
-        start_file();
+        if(append){
+            file=open_file(path,true);
+            const auto existing=std::filesystem::file_size(path,ignored);
+            size=ignored?0:uint64_t(existing);
+        }else{
+            if(std::filesystem::exists(path,ignored))move_to_previous();
+            start_file();
+        }
         opened=file!=nullptr;
         lastFlush=monotonic_seconds();
         return opened;
+    }
+
+    void set_deferred(bool value){
+        std::lock_guard<std::mutex> guard(mutex);
+        deferred=value;
     }
 
     void set_limit(uint64_t limitBytes){
@@ -104,13 +118,15 @@ public:
         if(buffer.size()+line.size()+2>kBufferLimit){dropped+=line.size()+2;return;}
         buffer+=line;
         buffer+="\r\n";
-        if(level<=LOG_WARNING||buffer.size()>=kFlushBytes)flush_locked();
+        const bool important=level<=LOG_WARNING;
+        if(deferred){urgent=urgent||important||buffer.size()>=kFlushBytes;return;}
+        if(important||buffer.size()>=kFlushBytes)flush_locked();
     }
 
     void tick(){
         std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
         if(!guard.owns_lock()||buffer.empty())return;
-        if(monotonic_seconds()-lastFlush>=kFlushSeconds)flush_locked();
+        if(urgent||monotonic_seconds()-lastFlush>=kFlushSeconds)flush_locked();
     }
 
     void flush(){
