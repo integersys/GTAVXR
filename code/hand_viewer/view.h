@@ -224,8 +224,8 @@ inline void draw_skeleton(Canvas& c,const gx_diag::Frame& f,const gx_diag::Hand&
     c.fill_rect(x,y,w,h,rgb(0x101317));
     if(inset)c.stroke_rect(x+.5f,y+.5f,w-1,h-1,theme::border(),1);
     c.clip(x,y,w,h);
-    const float cx=x+w*.5f,cy=y+h*(projection==PROJECT_PALM?.6f:.5f);
-    const float scale=(w<h?w:h)/(inset?.26f:.23f);
+    const float cx=x+w*.5f,cy=y+h*(projection==PROJECT_PALM?.64f:.5f);
+    const float scale=(w<h?w:h)/(inset?.26f:(projection==PROJECT_PALM?.27f:.23f));
     const float cell=scale*.02f;
     for(int k=-12;k<=12;++k){
         if(std::abs(k*cell)>w)continue;
