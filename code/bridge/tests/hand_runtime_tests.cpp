@@ -276,6 +276,100 @@ void test_hands_drive_input_without_controllers(){
     CHECK(h.logged("[R] HAND_INPUT source=hands"));
 }
 
+std::wstring test_channel(const wchar_t* suffix){
+    return L"Local\\GTAVXR_HandDiagnostics_test_"+std::to_wstring(GetCurrentProcessId())+L"_"+suffix;
+}
+
+size_t count_logged(const Harness& h,const std::string& text){
+    size_t n=0;
+    for(const auto& l:h.lines)if(l.find(text)!=std::string::npos)++n;
+    return n;
+}
+
+bool event_seen(const gx_diag::Frame& f,const char* text){
+    for(const auto& e:f.events)if(e.serial&&std::strstr(e.text,text))return true;
+    return false;
+}
+
+void test_diagnostics_reach_a_visualizer(){
+    reset_runtime();write_settings("enabled=1\n");
+    Harness h(true);
+    const std::wstring name=test_channel(L"reach");
+    h.tracking.set_diagnostic_channel(name);
+    gx_diag::ChannelReader reader;
+    CHECK(reader.open(name));
+    auto frame=std::make_unique<gx_diag::Frame>();
+    h.read(0);
+    h.read(0);
+    CHECK(reader.read(*frame,gx_diag::channel_micros())==gx_diag::READ_NO_PRODUCER);
+    gx_diag::ReadStatus status=gx_diag::READ_UNAVAILABLE;
+    const ULONGLONG end=GetTickCount64()+120;
+    runtime.shape[1]=pinch(gx_hands::INDEX);
+    do{status=reader.read(*frame,gx_diag::channel_micros());h.read(0);Sleep(5);}while(GetTickCount64()<end);
+    status=reader.read(*frame,gx_diag::channel_micros());
+    CHECK(status==gx_diag::READ_OK||status==gx_diag::READ_UNCHANGED);
+    CHECK(h.tracking.visualizer_connected());
+    CHECK(h.logged("VISUALIZER_CONNECTED pid="));
+    CHECK(h.logged("DIAGNOSTICS_CHANNEL_OPEN"));
+    CHECK(frame->source==gx_diag::SOURCE_BRIDGE&&frame->producerPid==GetCurrentProcessId());
+    CHECK(frame->trackerStatus==gx_hands::TRACKER_READY&&frame->dataSourceEnabled);
+    CHECK(frame->hands[1].located&&frame->hands[1].pinchFinger==gx_hands::INDEX);
+    CHECK(frame->hands[1].merged.trigger>=.7f);
+    CHECK(frame->status==gx_diag::STATUS_WORKING);
+    CHECK(event_seen(*frame,"PINCH on finger=index"));
+}
+
+void test_visualizer_loss_leaves_input_unchanged(){
+    reset_runtime();write_settings("enabled=1\n");
+    Harness h(false);
+    const std::wstring name=test_channel(L"loss");
+    h.tracking.set_diagnostic_channel(name);
+    runtime.shape[0]=fist();
+    h.read_for(0,60);
+    const GxInput alone=h.read(0);
+    auto frame=std::make_unique<gx_diag::Frame>();
+    {
+        gx_diag::ChannelReader reader;reader.open(name);
+        const ULONGLONG end=GetTickCount64()+60;
+        do{reader.read(*frame,gx_diag::channel_micros());h.read(0);Sleep(5);}while(GetTickCount64()<end);
+        CHECK(h.tracking.visualizer_connected());
+        const GxInput watched=h.read(0);
+        CHECK(std::memcmp(&alone,&watched,sizeof(GxInput))==0);
+    }
+    const GxInput closed=h.read(0);
+    CHECK(std::memcmp(&alone,&closed,sizeof(GxInput))==0);
+    CHECK(!h.tracking.visualizer_connected());
+    CHECK(h.logged("VISUALIZER_DISCONNECTED"));
+    gx_diag::ChannelReader crashed;crashed.open(name);
+    crashed.read(*frame,gx_diag::channel_micros());
+    h.read(0);
+    CHECK(h.tracking.visualizer_connected());
+    const ULONGLONG end=GetTickCount64()+2300;
+    do{h.read(0);Sleep(20);}while(GetTickCount64()<end);
+    CHECK(!h.tracking.visualizer_connected());
+    CHECK(count_logged(h,"VISUALIZER_DISCONNECTED")==2);
+    gx_diag::ChannelReader again;again.open(name);
+    again.read(*frame,gx_diag::channel_micros());
+    h.read(0);
+    const gx_diag::ReadStatus status=again.read(*frame,gx_diag::channel_micros());
+    CHECK(status==gx_diag::READ_OK);
+    CHECK(count_logged(h,"VISUALIZER_CONNECTED")==3);
+    CHECK(frame->hands[0].gripOn);
+}
+
+void test_diagnostics_can_be_turned_off(){
+    reset_runtime();write_settings("enabled=1\ndiagnostics=0\n");
+    Harness h(false);
+    const std::wstring name=test_channel(L"off");
+    h.tracking.set_diagnostic_channel(name);
+    gx_diag::ChannelReader reader;reader.open(name);
+    auto frame=std::make_unique<gx_diag::Frame>();
+    for(int k=0;k<5;++k){reader.read(*frame,gx_diag::channel_micros());h.read(0);}
+    CHECK(reader.read(*frame,gx_diag::channel_micros())==gx_diag::READ_NO_PRODUCER);
+    CHECK(!h.logged("DIAGNOSTICS_CHANNEL_OPEN"));
+    CHECK(!h.tracking.visualizer_connected());
+}
+
 void test_controller_wins_without_data_source(){
     reset_runtime();write_settings("enabled=1\n");
     Harness h(false);
@@ -449,6 +543,9 @@ int main(){
         {"unsupported_system_and_failed_trackers_are_harmless",test_unsupported_system_and_failed_trackers_are_harmless},
         {"poses_follow_owned_hands_only",test_poses_follow_owned_hands_only},
         {"hot_reload_disable_releases",test_hot_reload_disable_releases},
+        {"diagnostics_reach_a_visualizer",test_diagnostics_reach_a_visualizer},
+        {"visualizer_loss_leaves_input_unchanged",test_visualizer_loss_leaves_input_unchanged},
+        {"diagnostics_can_be_turned_off",test_diagnostics_can_be_turned_off},
     };
     for(const auto& t:tests){
         const int before=failures;

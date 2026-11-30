@@ -1,6 +1,6 @@
 #pragma once
 #include "hand_extensions.h"
-#include "hand_diagnostics.h"
+#include "hand_diag_channel.h"
 #include "hand_filter.h"
 #include "hand_xr_text.h"
 #include "hands.h"
@@ -40,6 +40,11 @@ class HandTracking {
     gx_diag::Recorder recorder;
     gx_diag::DeliveredPoses delivered;
     uint32_t diagnosticSource=gx_diag::SOURCE_BRIDGE;
+    gx_diag::ChannelWriter channel;
+    gx_diag::ChannelName channelName=gx_diag::default_channel_name();
+    uint64_t channelRetryAt=0;
+    bool viewerConnected=false;
+    bool channelBusyLogged=false;
     bool settingsLoaded=false;
     LONGLONG qpcFrequency=0;
 
@@ -169,9 +174,47 @@ class HandTracking {
         return o;
     }
 
+    void set_viewer(bool connected){
+        if(connected==viewerConnected)return;
+        viewerConnected=connected;
+        events->set_observer_level(connected?gx_hands::LOG_DEBUG:gx_hands::LOG_INFO);
+        if(connected)events->write(gx_hands::LOG_INFO,-1,"VISUALIZER_CONNECTED","pid="+std::to_string(channel.reader_pid()));
+        else events->write(gx_hands::LOG_INFO,-1,"VISUALIZER_DISCONNECTED");
+    }
+
+    void close_channel(){
+        if(channel.is_open())channel.close();
+        set_viewer(false);
+        channelBusyLogged=false;
+    }
+
+    void publish_diagnostics(){
+        if(!settings.diagnostics){close_channel();return;}
+        const uint64_t now=gx_diag::channel_micros();
+        if(!channel.is_open()){
+            if(now<channelRetryAt)return;
+            channelRetryAt=now+5000000;
+            if(!channel.open(channelName)){
+                events->write(gx_hands::LOG_WARNING,-1,"DIAGNOSTICS_CHANNEL_FAILED","error="+std::to_string(GetLastError())+" retry_s=5");
+                return;
+            }
+            events->write(gx_hands::LOG_INFO,-1,"DIAGNOSTICS_CHANNEL_OPEN","name=\""+utf8(channelName)+"\"");
+        }
+        channel.heartbeat(now);
+        if(!channel.owns()){
+            if(!channelBusyLogged){channelBusyLogged=true;events->write(gx_hands::LOG_DEBUG,-1,"DIAGNOSTICS_CHANNEL_BUSY","another producer owns it");}
+            set_viewer(false);
+            return;
+        }
+        channelBusyLogged=false;
+        set_viewer(channel.reader_present(now));
+        if(viewerConnected)channel.publish(recorder.frame(),now);
+    }
+
     void record(const gx_hands::FrameInput* frame,bool live,double seconds){
         recorder.capture(pipeline,runtime,frame,diagnosticSource,live,delivered,seconds);
         recorder.log_state(*events,seconds);
+        publish_diagnostics();
     }
 
     void start(){
@@ -203,11 +246,13 @@ public:
     const gx_hands::RuntimeStatus& runtime_status()const{return runtime;}
     const gx_diag::Frame& diagnostics()const{return recorder.frame();}
     void set_diagnostic_source(uint32_t source){diagnosticSource=source;}
+    void set_diagnostic_channel(const gx_diag::ChannelName& name){close_channel();channelName=name;channelRetryAt=0;}
+    bool visualizer_connected()const{return viewerConnected;}
 
     HandTracking()=default;
     HandTracking(const HandTracking&)=delete;
     HandTracking& operator=(const HandTracking&)=delete;
-    ~HandTracking(){events->set_observer(nullptr);}
+    ~HandTracking(){channel.close();events->set_observer(nullptr);}
 
     void set_runtime(const std::string& name,uint64_t version){
         runtime.runtimeName=name;
@@ -350,6 +395,7 @@ public:
         }
         ready=false;session=XR_NULL_HANDLE;
         delivered=gx_diag::DeliveredPoses();
+        close_channel();
         for(auto& f:gripFilters)f.reset();
         for(auto& f:aimFilters)f.reset();
         pipeline.reset();
