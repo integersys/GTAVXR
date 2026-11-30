@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include <functional>
+#include <mutex>
 #include <string>
 
 namespace gx_hands {
@@ -109,13 +110,17 @@ using LogObserver=std::function<void(LogLevel,int,const std::string&)>;
 class EventLog {
     LogSink sink;
     LogObserver observer;
+    std::mutex observerLock;
     std::atomic<int> threshold{LOG_INFO};
     std::atomic<int> observerThreshold{LOG_OFF};
     std::atomic<uint64_t> written{0};
     std::atomic<uint64_t> failures{0};
 public:
     void set_sink(LogSink target){sink=std::move(target);}
-    void set_observer(LogObserver target){observer=std::move(target);}
+    void set_observer(LogObserver target){
+        std::lock_guard<std::mutex> guard(observerLock);
+        observer=std::move(target);
+    }
     void set_level(LogLevel level){threshold.store(level);}
     void set_observer_level(LogLevel level){observerThreshold.store(level);}
     LogLevel level()const{return LogLevel(threshold.load());}
@@ -133,10 +138,13 @@ public:
                 sink(level,format_line(level,hand,event,details));
                 written.fetch_add(1);
             }
-            if(int(level)<=observerThreshold.load()&&observer){
-                std::string text=event;
-                if(!details.empty()){text+=' ';text+=details;}
-                observer(level,hand,text);
+            if(int(level)<=observerThreshold.load()){
+                std::lock_guard<std::mutex> guard(observerLock);
+                if(observer){
+                    std::string text=event;
+                    if(!details.empty()){text+=' ';text+=details;}
+                    observer(level,hand,text);
+                }
             }
         }catch(...){
             failures.fetch_add(1);

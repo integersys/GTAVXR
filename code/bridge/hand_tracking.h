@@ -1,6 +1,6 @@
 #pragma once
 #include "hand_extensions.h"
-#include "hand_pipeline.h"
+#include "hand_diagnostics.h"
 #include "hand_filter.h"
 #include "hand_xr_text.h"
 #include "hands.h"
@@ -37,6 +37,9 @@ class HandTracking {
     gx_hands::PoseFilter aimFilters[2];
     gx_hands::LogThrottle locateThrottle[2];
     gx_hands::RuntimeStatus runtime;
+    gx_diag::Recorder recorder;
+    gx_diag::DeliveredPoses delivered;
+    uint32_t diagnosticSource=gx_diag::SOURCE_BRIDGE;
     bool settingsLoaded=false;
     LONGLONG qpcFrequency=0;
 
@@ -166,8 +169,15 @@ class HandTracking {
         return o;
     }
 
+    void record(const gx_hands::FrameInput* frame,bool live,double seconds){
+        recorder.capture(pipeline,runtime,frame,diagnosticSource,live,delivered,seconds);
+        recorder.log_state(*events,seconds);
+    }
+
     void start(){
         pipeline.set_log(*events);
+        events->set_observer(recorder.observer());
+        events->set_observer_level(gx_hands::LOG_INFO);
         LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);qpcFrequency=frequency.QuadPart;
         settingsPath=hand_settings_path();
         events->write(gx_hands::LOG_INFO,-1,"HAND_SETTINGS_FILE","path=\""+utf8(settingsPath)+"\"");
@@ -191,6 +201,13 @@ public:
     gx_hands::EventLog& event_log(){return *events;}
     const gx_hands::HandPipeline& state()const{return pipeline;}
     const gx_hands::RuntimeStatus& runtime_status()const{return runtime;}
+    const gx_diag::Frame& diagnostics()const{return recorder.frame();}
+    void set_diagnostic_source(uint32_t source){diagnosticSource=source;}
+
+    HandTracking()=default;
+    HandTracking(const HandTracking&)=delete;
+    HandTracking& operator=(const HandTracking&)=delete;
+    ~HandTracking(){events->set_observer(nullptr);}
 
     void set_runtime(const std::string& name,uint64_t version){
         runtime.runtimeName=name;
@@ -273,7 +290,9 @@ public:
     void apply_input(GxInput& out,XrSpace base,XrTime time,bool live,bool inVehicle,bool inMenu=false){
         refresh_settings();
         if(!ready||(!settings.enabled&&!pipeline.override_mask())){
-            pipeline.idle(out,now_seconds());
+            const double seconds=now_seconds();
+            pipeline.idle(out,seconds);
+            record(nullptr,live,seconds);
             return;
         }
         refresh_profiles();
@@ -288,13 +307,17 @@ public:
             frame.located[h]=live&&locate(h,base,time,frame.samples[h]);
         }
         pipeline.process(out,frame);
+        record(&frame,live,frame.seconds);
     }
 
     unsigned override_mask()const{return pipeline.override_mask();}
 
     bool hand_pose(unsigned hand,XrSpace base,XrTime time,bool aim,GxPose& pose){
         pose=GxPose{};
-        if(hand>=2||!(pipeline.override_mask()&(1u<<hand)))return false;
+        if(hand>=2)return false;
+        bool& validFlag=aim?delivered.aimValid[hand]:delivered.gripValid[hand];
+        validFlag=false;
+        if(!(pipeline.override_mask()&(1u<<hand)))return false;
         gx_hands::PoseFilter& filter=aim?aimFilters[hand]:gripFilters[hand];
         gx_hands::HandSample sample;
         if(!locate(hand,base,time,sample)||!gx_hands::usable(sample)){filter.reset();return false;}
@@ -303,6 +326,8 @@ public:
         raw=filter.apply(raw,double(time)*1e-9,gx_hands::tuning_for(settings.smoothing));
         if(gx_pose::validate(raw)==gx_pose::Rejected){filter.reset();return false;}
         pose=raw;
+        (aim?delivered.aim[hand]:delivered.grip[hand])=raw;
+        validFlag=true;
         return true;
     }
 
@@ -324,6 +349,7 @@ public:
             runtime.tracker=gx_hands::TRACKER_CLOSED;
         }
         ready=false;session=XR_NULL_HANDLE;
+        delivered=gx_diag::DeliveredPoses();
         for(auto& f:gripFilters)f.reset();
         for(auto& f:aimFilters)f.reset();
         pipeline.reset();

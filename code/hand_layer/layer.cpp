@@ -344,6 +344,7 @@ XrResult XRAPI_CALL layer_create_session(XrInstance instance,const XrSessionCrea
                  "count="+std::to_string(i->sessions)+" "+gx_hands::xr_result_text(result));
     auto state=std::make_unique<SessionState>();
     state->session=*session;
+    state->hands.set_diagnostic_source(gx_diag::SOURCE_LAYER);
     state->hands.configure(events);
     state->hands.set_runtime(i->runtimeName,i->runtimeVersion);
     state->hands.initialize(i->next.getProc,instance,info->systemId,*session,i->extensions,i->next.getSystemProperties);
