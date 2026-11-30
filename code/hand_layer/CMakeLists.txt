@@ -4,6 +4,7 @@ project(gtavxr_hand_layer LANGUAGES CXX)
 find_path(OPENXR_INCLUDE_DIR NAMES openxr/openxr_loader_negotiation.h REQUIRED)
 
 add_library(gtavxr_hand_layer SHARED layer.cpp)
+set_target_properties(gtavxr_hand_layer PROPERTIES PREFIX "")
 target_compile_features(gtavxr_hand_layer PRIVATE cxx_std_20)
 target_compile_definitions(gtavxr_hand_layer PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(gtavxr_hand_layer PRIVATE "${OPENXR_INCLUDE_DIR}")
